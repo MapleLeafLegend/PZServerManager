@@ -20,6 +20,9 @@ internal static class Program
     [STAThread]
     private static int Main()
     {
+        if (Environment.GetEnvironmentVariable("PZ_SERVER_UPDATE_SMOKE") == "1")
+            return RunServerUpdateSmoke();
+
         try
         {
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
@@ -955,6 +958,65 @@ internal static class Program
         windowType.GetField(name, Flags) ?? throw new MissingFieldException(name);
 
     private static object Control(string name) => Field(name).GetValue(window)!;
+
+    private static int RunServerUpdateSmoke()
+    {
+        var defaults = new ServerSettings();
+        Assert(defaults.AutoServerUpdate && defaults.ServerUpdateCheckMinutes == 10,
+            "PZ server update checks must default to enabled every ten minutes.");
+        Assert(defaults.ServerUpdateBroadcast && defaults.ServerUpdateAnnouncementMinutes == 30,
+            "PZ server update announcements must default to enabled every thirty minutes.");
+        var settingsJson = System.Text.Json.JsonSerializer.Serialize(defaults);
+        var roundTrip = System.Text.Json.JsonSerializer.Deserialize<ServerSettings>(settingsJson)
+            ?? throw new InvalidOperationException("PZ update settings did not deserialize.");
+        Assert(roundTrip.AutoServerUpdate && roundTrip.ServerUpdateCheckMinutes == 10 &&
+               roundTrip.ServerUpdateBroadcast && roundTrip.ServerUpdateAnnouncementMinutes == 30 &&
+               roundTrip.ServerUpdateWarningMessage == defaults.ServerUpdateWarningMessage,
+            "PZ update settings did not survive JSON serialization.");
+
+        var assembly = typeof(ServerSettings).Assembly;
+        var type = assembly.GetType("PZServerManager.PzServerUpdateService")
+            ?? throw new InvalidOperationException("PzServerUpdateService was not found.");
+        var parseBuild = type.GetMethod("ParseBuildId", Flags)
+            ?? throw new MissingMethodException("ParseBuildId");
+        var build = (long?)parseBuild.Invoke(null, new object[]
+        {
+            "\"AppState\"\n{\n  \"appid\" \"380870\"\n  \"buildid\" \"20481234\"\n}"
+        });
+        Assert(build == 20481234, "App manifest Build ID parsing failed.");
+
+        var parseRemote = type.GetMethod("ParseRemoteBuildId", Flags)
+            ?? throw new MissingMethodException("ParseRemoteBuildId");
+        var appInfo = "\"branches\"\n{\n  \"public\"\n  {\n    \"buildid\" \"20490000\"\n  }\n" +
+                      "  \"unstable\"\n  {\n    \"buildid\" \"20500000\"\n  }\n}";
+        Assert((long?)parseRemote.Invoke(null, new object?[] { appInfo, null }) == 20490000,
+            "Public App Info Build ID parsing failed.");
+        Assert((long?)parseRemote.Invoke(null, new object?[] { appInfo, "unstable" }) == 20500000,
+            "Beta App Info Build ID parsing failed.");
+        Assert((long?)parseRemote.Invoke(null, new object?[] { appInfo, "missing" }) == null,
+            "A missing branch must not fall back to another Build ID.");
+
+        var infoArguments = type.GetMethod("BuildInfoArguments", Flags)
+            ?? throw new MissingMethodException("BuildInfoArguments");
+        var info = (string)infoArguments.Invoke(null, null)!;
+        Assert(info.Contains("app_info_update 1", StringComparison.Ordinal) &&
+               info.Contains("app_info_print 380870", StringComparison.Ordinal) &&
+               !info.Contains("app_update", StringComparison.Ordinal),
+            "Version checks must query App Info without updating the server.");
+        var buildArguments = type.GetMethod("BuildUpdateArguments", Flags)
+            ?? throw new MissingMethodException("BuildUpdateArguments");
+        var settings = new ServerSettings { InstallDirectory = @"C:\PZServer" };
+        var routine = (string)buildArguments.Invoke(null, new object[] { settings, false })!;
+        var manual = (string)buildArguments.Invoke(null, new object[] { settings, true })!;
+        Assert(!routine.Contains("validate", StringComparison.OrdinalIgnoreCase),
+            "Routine automatic updates must not run validate.");
+        Assert(manual.Contains("validate", StringComparison.OrdinalIgnoreCase),
+            "Manual install/update must retain validate.");
+        Assert(routine.Contains("app_update 380870", StringComparison.Ordinal),
+            "Automatic update did not target App ID 380870.");
+        Console.WriteLine("PZ_SERVER_UPDATE_SMOKE_OK");
+        return 0;
+    }
 
     private static object? Invoke(string name, params object[] arguments) =>
         (windowType.GetMethod(name, Flags) ?? throw new MissingMethodException(name))

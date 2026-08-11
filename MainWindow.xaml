@@ -17,7 +17,7 @@
       <StackPanel Orientation="Horizontal">
         <TextBlock Text="BUILD 42 伺服器管理器" FontWeight="SemiBold" FontSize="23"/>
        <Border Background="#8A641F" CornerRadius="3" Padding="7,2" Margin="10,5,0,3">
-        <TextBlock x:Name="HeaderVersionText" Text="v2.0.0" FontWeight="Bold" FontSize="12" VerticalAlignment="Center"/>
+        <TextBlock x:Name="HeaderVersionText" Text="v2.0.1" FontWeight="Bold" FontSize="12" VerticalAlignment="Center"/>
        </Border>
       </StackPanel>
      </StackPanel>
@@ -724,9 +724,10 @@
      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <Grid Margin="6">
        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/>
-       </Grid.ColumnDefinitions>
+        <Grid.ColumnDefinitions>
+         <ColumnDefinition Width="*"/><ColumnDefinition Width="18"/><ColumnDefinition Width="*"/>
+         <ColumnDefinition Width="18"/><ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
        <Border Background="#121B20" BorderBrush="#354650" BorderThickness="1" CornerRadius="8" Padding="20">
         <StackPanel>
          <TextBlock Text="定時安全重啟" FontSize="23" FontWeight="SemiBold" Margin="0,0,0,12"/>
@@ -775,9 +776,36 @@
          <TextBox x:Name="WorkshopUpdateMessageBox" TextWrapping="Wrap" Height="64" AcceptsReturn="True"/>
          <TextBlock x:Name="WorkshopUpdateStatusText" Text="模組更新：伺服器未啟動"
           FontSize="15" Foreground="#E1A84B" TextWrapping="Wrap" Margin="5,14"/>
-       </StackPanel>
-       </Border>
-       <Border Grid.Row="1" Grid.ColumnSpan="3" Margin="0,18,0,0" Background="#121B20"
+        </StackPanel>
+        </Border>
+        <Border Grid.Column="4" Background="#121B20" BorderBrush="#354650" BorderThickness="1" CornerRadius="8" Padding="20">
+         <StackPanel>
+          <TextBlock Text="PZ 伺服器本體更新" FontSize="23" FontWeight="SemiBold" Margin="0,0,0,12"/>
+          <CheckBox x:Name="AutoServerUpdateCheck" Content="啟用本體更新檢查" FontSize="16"
+           Checked="AutomationOptionChanged" Unchecked="AutomationOptionChanged"/>
+          <Grid Margin="0,8">
+           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="120"/></Grid.ColumnDefinitions>
+           <Label Content="本體更新檢查間隔（分鐘）"/>
+           <TextBox x:Name="ServerUpdateCheckMinutesBox" Grid.Column="1"
+            ToolTip="允許 1–1440 分鐘；預設 10 分鐘"/>
+          </Grid>
+          <CheckBox x:Name="ServerUpdateBroadcastCheck" Content="啟用等待玩家離線公告" FontSize="16" Margin="5,8,5,0"
+           Checked="AutomationOptionChanged" Unchecked="AutomationOptionChanged"/>
+          <Grid Margin="0,8">
+           <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="120"/></Grid.ColumnDefinitions>
+           <Label Content="有玩家時公告間隔（分鐘）"/>
+           <TextBox x:Name="ServerUpdateAnnouncementMinutesBox" Grid.Column="1"
+            ToolTip="第一次立即公告；後續允許 1–1440 分鐘"/>
+          </Grid>
+          <TextBlock Text="此流程與 Workshop 分開。偵測到 App ID 380870 的新 Build 時會等待玩家離線，安全關服後執行 SteamCMD；只有更新完成並驗證 Build ID 才會重啟。更新逾時或失敗時保持停止。"
+           Foreground="#AFC0C8" TextWrapping="Wrap" Margin="5,8"/>
+          <TextBlock Text="等待玩家離線公告" Foreground="#E1A84B" Margin="5,10,5,0"/>
+          <TextBox x:Name="ServerUpdateMessageBox" TextWrapping="Wrap" Height="64" AcceptsReturn="True"/>
+          <TextBlock x:Name="ServerUpdateStatusText" Text="PZ 本體更新：伺服器未啟動"
+           FontSize="15" Foreground="#E1A84B" TextWrapping="Wrap" Margin="5,14"/>
+         </StackPanel>
+        </Border>
+        <Border Grid.Row="1" Grid.ColumnSpan="5" Margin="0,18,0,0" Background="#121B20"
         BorderBrush="#354650" BorderThickness="1" CornerRadius="8" Padding="18">
         <Grid>
          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
@@ -786,10 +814,11 @@
           <TextBlock x:Name="ScheduleRestartOverviewText" Text="定時重啟：未排程" Foreground="#E1A84B" Margin="0,3"/>
           <TextBlock x:Name="SchedulePlayerOverviewText" Text="玩家查詢：伺服器未啟動" Foreground="#AFC0C8" Margin="0,3"/>
          </StackPanel>
-         <StackPanel Grid.Column="1">
-          <TextBlock Text="執行狀態" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,8"/>
-          <TextBlock x:Name="ScheduleWorkshopOverviewText" Text="Workshop 檢查：未排程" Foreground="#E1A84B" Margin="0,3"/>
-          <TextBlock x:Name="ScheduleLastResultText" Text="最近結果：尚無紀錄" Foreground="#AFC0C8" Margin="0,3" TextWrapping="Wrap"/>
+          <StackPanel Grid.Column="1">
+           <TextBlock Text="執行狀態" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,8"/>
+           <TextBlock x:Name="ScheduleWorkshopOverviewText" Text="Workshop 檢查：未排程" Foreground="#E1A84B" Margin="0,3"/>
+           <TextBlock x:Name="ScheduleServerUpdateOverviewText" Text="PZ 本體檢查：未排程" Foreground="#E1A84B" Margin="0,3"/>
+           <TextBlock x:Name="ScheduleLastResultText" Text="最近結果：尚無紀錄" Foreground="#AFC0C8" Margin="0,3" TextWrapping="Wrap"/>
          </StackPanel>
         </Grid>
        </Border>

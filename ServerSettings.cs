@@ -105,4 +105,10 @@ public sealed class ServerSettings
     public int WorkshopUpdateAnnouncementMinutes { get; set; } = 30;
     public string WorkshopUpdateWarningMessage { get; set; } =
         "偵測到模組更新；伺服器將在所有玩家離線後自動重啟更新。";
+    public bool AutoServerUpdate { get; set; } = true;
+    public int ServerUpdateCheckMinutes { get; set; } = 10;
+    public bool ServerUpdateBroadcast { get; set; } = true;
+    public int ServerUpdateAnnouncementMinutes { get; set; } = 30;
+    public string ServerUpdateWarningMessage { get; set; } =
+        "偵測到 PZ 伺服器版本更新；將在所有玩家離線後安全關服、完成更新並重新啟動。";
 }

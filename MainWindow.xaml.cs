@@ -55,11 +55,21 @@ public partial class MainWindow : Window
     private DateTime? nextPlayerQuery;
     private DateTime? nextWorkshopUpdateCheck;
     private DateTime? nextWorkshopUpdateAnnouncement;
+    private DateTime? nextServerUpdateCheck;
+    private DateTime? nextServerUpdateAnnouncement;
     private DateTime? welcomeRestartTimestamp;
     private readonly HashSet<string> pendingWorkshopUpdateIds = new(StringComparer.OrdinalIgnoreCase);
     private int workshopUpdateCheckRunning;
+    private int serverUpdateCheckRunning;
     private int? lastKnownOnlinePlayerCount;
     private bool workshopRestartInProgress;
+    private bool serverUpdatePending;
+    private bool serverUpdateRestartInProgress;
+    private bool serverUpdateOperationRunning;
+    private bool cancelAutomatedRestartAfterCurrentStop;
+    private bool updateServerBeforeRestart;
+    private long installedServerBuildId;
+    private long requiredServerBuildId;
     private readonly object playerQueryLock = new();
     private readonly List<string> playerQueryOutput = new();
     private volatile bool capturePlayerQueryOutput;
@@ -258,6 +268,13 @@ public partial class MainWindow : Window
         AddHandler(ComboBox.SelectionChangedEvent, new SelectionChangedEventHandler(ConfigControlChanged));
         Closing += async (_, e) =>
         {
+            if (serverUpdateOperationRunning)
+            {
+                e.Cancel = true;
+                MessageBox.Show("PZ Dedicated Server 本體仍在更新。為避免 SteamCMD 被遺留在背景或安裝內容不完整，更新完成或逾時前暫不關閉管理器。",
+                    "PZ 本體更新中", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
             if (serverProcess is { HasExited: false })
             {
                 e.Cancel = true;
@@ -771,7 +788,15 @@ public partial class MainWindow : Window
         WorkshopUpdateAnnouncementMinutesBox.Text =
             settings.WorkshopUpdateAnnouncementMinutes.ToString(CultureInfo.InvariantCulture);
         WorkshopUpdateMessageBox.Text = settings.WorkshopUpdateWarningMessage;
+        AutoServerUpdateCheck.IsChecked = settings.AutoServerUpdate;
+        ServerUpdateCheckMinutesBox.Text =
+            settings.ServerUpdateCheckMinutes.ToString(CultureInfo.InvariantCulture);
+        ServerUpdateBroadcastCheck.IsChecked = settings.ServerUpdateBroadcast;
+        ServerUpdateAnnouncementMinutesBox.Text =
+            settings.ServerUpdateAnnouncementMinutes.ToString(CultureInfo.InvariantCulture);
+        ServerUpdateMessageBox.Text = settings.ServerUpdateWarningMessage;
         UpdateWorkshopAutomationControlState();
+        UpdateServerUpdateAutomationControlState();
         SelectByTag(ConfigEncodingCombo, settings.ConfigEncoding);
         SelectByTag(SettingsStorageCombo, settings.SettingsStorage);
         SelectByTag(UiFontCombo, settings.UiFontFamily);
@@ -867,6 +892,14 @@ public partial class MainWindow : Window
         var workshopAnnouncementMinutesValid =
             int.TryParse(WorkshopUpdateAnnouncementMinutesBox.Text, out var workshopAnnouncementMinutes) &&
             workshopAnnouncementMinutes is >= 1 and <= 1440;
+        var autoServerUpdate = AutoServerUpdateCheck.IsChecked == true;
+        var serverUpdateBroadcast = ServerUpdateBroadcastCheck.IsChecked == true;
+        var serverCheckMinutesValid =
+            int.TryParse(ServerUpdateCheckMinutesBox.Text, out var serverCheckMinutes) &&
+            serverCheckMinutes is >= 1 and <= 1440;
+        var serverAnnouncementMinutesValid =
+            int.TryParse(ServerUpdateAnnouncementMinutesBox.Text, out var serverAnnouncementMinutes) &&
+            serverAnnouncementMinutes is >= 1 and <= 1440;
         if (!workshopCheckMinutesValid && !autoWorkshopUpdate)
             workshopCheckMinutes = settings.WorkshopUpdateCheckMinutes is >= 1 and <= 1440
                 ? settings.WorkshopUpdateCheckMinutes : 5;
@@ -874,6 +907,13 @@ public partial class MainWindow : Window
             (!autoWorkshopUpdate || !workshopUpdateBroadcast))
             workshopAnnouncementMinutes = settings.WorkshopUpdateAnnouncementMinutes is >= 1 and <= 1440
                 ? settings.WorkshopUpdateAnnouncementMinutes : 30;
+        if (!serverCheckMinutesValid && !autoServerUpdate)
+            serverCheckMinutes = settings.ServerUpdateCheckMinutes is >= 1 and <= 1440
+                ? settings.ServerUpdateCheckMinutes : 10;
+        if (!serverAnnouncementMinutesValid &&
+            (!autoServerUpdate || !serverUpdateBroadcast))
+            serverAnnouncementMinutes = settings.ServerUpdateAnnouncementMinutes is >= 1 and <= 1440
+                ? settings.ServerUpdateAnnouncementMinutes : 30;
         if (!int.TryParse(PortBox.Text, out var port) || port is < 0 or > 65535 ||
             !int.TryParse(UdpPortBox.Text, out var udp) || udp is < 0 or > 65535 ||
             !int.TryParse(PlayersBox.Text, out var players) || players is < 1 or > 100 ||
@@ -883,7 +923,9 @@ public partial class MainWindow : Window
             !int.TryParse(PlayerQueryMinutesBox.Text, out var playerQueryMinutes) ||
                 playerQueryMinutes is < 1 or > 1440 ||
             (autoWorkshopUpdate && !workshopCheckMinutesValid) ||
-            (autoWorkshopUpdate && workshopUpdateBroadcast && !workshopAnnouncementMinutesValid))
+            (autoWorkshopUpdate && workshopUpdateBroadcast && !workshopAnnouncementMinutesValid) ||
+            (autoServerUpdate && !serverCheckMinutesValid) ||
+            (autoServerUpdate && serverUpdateBroadcast && !serverAnnouncementMinutesValid))
         {
             if (showError) MessageBox.Show("請檢查連接埠、玩家數、記憶體與排程欄位。", "設定格式錯誤",
                 MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -920,7 +962,11 @@ public partial class MainWindow : Window
             AutoWorkshopUpdate = autoWorkshopUpdate,
             WorkshopUpdateCheckMinutes = workshopCheckMinutes,
             WorkshopUpdateBroadcast = workshopUpdateBroadcast,
-            WorkshopUpdateAnnouncementMinutes = workshopAnnouncementMinutes
+            WorkshopUpdateAnnouncementMinutes = workshopAnnouncementMinutes,
+            AutoServerUpdate = autoServerUpdate,
+            ServerUpdateCheckMinutes = serverCheckMinutes,
+            ServerUpdateBroadcast = serverUpdateBroadcast,
+            ServerUpdateAnnouncementMinutes = serverAnnouncementMinutes
         };
         settings.CheckForManagerUpdates = true;
         settings.EnableManagerLog = true;
@@ -930,6 +976,8 @@ public partial class MainWindow : Window
             ? new ServerSettings().RestartWarningMessage : RestartMessageBox.Text.Trim();
         settings.WorkshopUpdateWarningMessage = string.IsNullOrWhiteSpace(WorkshopUpdateMessageBox.Text)
             ? new ServerSettings().WorkshopUpdateWarningMessage : WorkshopUpdateMessageBox.Text.Trim();
+        settings.ServerUpdateWarningMessage = string.IsNullOrWhiteSpace(ServerUpdateMessageBox.Text)
+            ? new ServerSettings().ServerUpdateWarningMessage : ServerUpdateMessageBox.Text.Trim();
         if (ContainsIrrecoverableTextLoss(settings.Description) ||
             ContainsIrrecoverableTextLoss(settings.WelcomeMessage))
         {
@@ -1127,8 +1175,7 @@ public partial class MainWindow : Window
             }
             PersistSettings();
             Directory.CreateDirectory(settings.InstallDirectory);
-            var beta = string.IsNullOrWhiteSpace(settings.BetaBranch) ? "" : $" -beta \"{settings.BetaBranch}\"";
-            var args = $"+force_install_dir \"{settings.InstallDirectory}\" +login anonymous +app_update 380870{beta} validate +quit";
+            var args = PzServerUpdateService.BuildUpdateArguments(settings, true);
             InstallButton.IsEnabled = false;
             WizardInstallServerButton.IsEnabled = false;
             if (onboarding)
@@ -1180,7 +1227,9 @@ public partial class MainWindow : Window
     }
 
     private async Task<int> RunProcessAsync(string file, string args, string workingDirectory,
-        Action<string, bool>? liveOutput = null)
+        Action<string, bool>? liveOutput = null,
+        CancellationToken cancellationToken = default,
+        TimeSpan? timeout = null)
     {
         using var p = new Process {
             StartInfo = new ProcessStartInfo(file, args) {
@@ -1204,9 +1253,36 @@ public partial class MainWindow : Window
             if (!p.Start()) return -1;
             p.BeginOutputReadLine();
             p.BeginErrorReadLine();
-            await p.WaitForExitAsync();
+            using var timeoutCancellation = timeout.HasValue
+                ? new CancellationTokenSource(timeout.Value)
+                : new CancellationTokenSource();
+            using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken, timeoutCancellation.Token);
+            try
+            {
+                await p.WaitForExitAsync(linkedCancellation.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                try
+                {
+                    if (!p.HasExited) p.Kill(true);
+                    await p.WaitForExitAsync();
+                }
+                catch (Exception killError)
+                {
+                    Log($"停止逾時的外部程序失敗：{killError.Message}");
+                }
+                if (cancellationToken.IsCancellationRequested) throw;
+                Log($"外部作業超過 {timeout?.TotalMinutes:0} 分鐘，已終止本次由管理器啟動的程序樹。");
+                return -2;
+            }
             p.WaitForExit();
             return p.ExitCode;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -1571,17 +1647,19 @@ SandboxVars = {
 
     private async void Start_Click(object sender, RoutedEventArgs e) => await StartServerAsync(true);
 
-    private Task StartServerAsync(bool interactive)
+    private async Task StartServerAsync(bool interactive, bool skipServerUpdatePreflight = false)
     {
-        if (serverProcess is { HasExited: false }) return Task.CompletedTask;
+        if (serverProcess is { HasExited: false }) return;
         if (interactive && !UiToSettings(true))
         {
-            return Task.CompletedTask;
+            return;
         }
         if (interactive)
             PersistSettings();
         else
             Log("自動啟動使用上次已驗證並儲存的設定；不重新套用 GUI，也不顯示阻塞式對話框。");
+        if (!skipServerUpdatePreflight &&
+            !await EnsureServerCurrentBeforeStartAsync(interactive)) return;
         var launcher = new[] { "StartServer64.bat", "start-server.bat", "StartServer32.bat" }
             .Select(x => Path.Combine(settings.InstallDirectory, x)).FirstOrDefault(File.Exists);
         if (launcher == null)
@@ -1589,7 +1667,7 @@ SandboxVars = {
             ReportStartBlocker(interactive,
                 "找不到伺服器啟動批次檔，請先執行「安裝 / 更新伺服器」。",
                 "找不到啟動批次檔");
-            return Task.CompletedTask;
+            return;
         }
         var databasePath = Path.Combine(settings.DataDirectory, "db", settings.ServerName + ".db");
         if (!File.Exists(databasePath) && string.IsNullOrWhiteSpace(settings.AdminPassword))
@@ -1598,7 +1676,7 @@ SandboxVars = {
                 "Build 42 首次建立伺服器資料庫時必須設定管理員密碼。\n\n" +
                 "請在「基礎設定」填入管理員密碼後再啟動。管理器尚未修改任何 PZ 檔案。",
                 "首次啟動需要管理員密碼");
-            return Task.CompletedTask;
+            return;
         }
         currentStartInteractive = interactive;
         intentionalStop = false;
@@ -1641,7 +1719,9 @@ SandboxVars = {
             nextRestart = null;
             nextPlayerQuery = null;
             nextWorkshopUpdateCheck = null;
+            nextServerUpdateCheck = null;
             UpdateWorkshopAutomationControlState();
+            UpdateServerUpdateAutomationControlState();
         }
         catch (Exception ex)
         {
@@ -1652,13 +1732,20 @@ SandboxVars = {
             WorkshopUpdateBroadcastCheck.IsEnabled = true;
             WorkshopUpdateAnnouncementMinutesBox.IsEnabled = true;
             WorkshopUpdateMessageBox.IsEnabled = true;
+            AutoServerUpdateCheck.IsEnabled = true;
+            ServerUpdateCheckMinutesBox.IsEnabled = true;
+            ServerUpdateBroadcastCheck.IsEnabled = true;
+            ServerUpdateAnnouncementMinutesBox.IsEnabled = true;
+            ServerUpdateMessageBox.IsEnabled = true;
             serverProcess.Dispose();
             serverProcess = null;
             nextWorkshopUpdateCheck = null;
+            nextServerUpdateCheck = null;
             UpdateWorkshopAutomationControlState();
+            UpdateServerUpdateAutomationControlState();
             UpdateWorkshopUpdateStatus();
+            UpdateServerUpdateStatus();
         }
-        return Task.CompletedTask;
     }
 
     private void HandleServerOutput(string line, bool isError)
@@ -1680,6 +1767,7 @@ SandboxVars = {
                 Log("PZ 已回報 SERVER STARTED；現在才啟動 CLI 健康檢查與自動化計時，避免載入模組期間誤報。");
                 ScheduleNextRestart();
                 ScheduleWorkshopUpdateCheck();
+                ScheduleServerUpdateCheck();
                 nextPlayerQuery = DateTime.Now;
             });
         }
@@ -1717,17 +1805,26 @@ SandboxVars = {
             WorkshopUpdateBroadcastCheck.IsEnabled = true;
             WorkshopUpdateAnnouncementMinutesBox.IsEnabled = true;
             WorkshopUpdateMessageBox.IsEnabled = true;
+            AutoServerUpdateCheck.IsEnabled = true;
+            ServerUpdateCheckMinutesBox.IsEnabled = true;
+            ServerUpdateBroadcastCheck.IsEnabled = true;
+            ServerUpdateAnnouncementMinutesBox.IsEnabled = true;
+            ServerUpdateMessageBox.IsEnabled = true;
             SetStatus("已停止", "#71808A"); nextRestart = null; UpdateNextRestartText();
             CancelRuntimePipelines();
             ClearCliHealthState();
             nextPlayerQuery = null;
             serverReadyForCommands = false;
             nextWorkshopUpdateCheck = null;
+            nextWorkshopUpdateAnnouncement = null;
+            nextServerUpdateCheck = null;
+            nextServerUpdateAnnouncement = null;
             lastKnownOnlinePlayerCount = null;
             OnlinePlayersListBox.ItemsSource = null;
             OnlinePlayerSummaryText.Text = "伺服器未啟動";
             if (ReferenceEquals(serverProcess, exitedProcess)) serverProcess = null;
             UpdateWorkshopAutomationControlState();
+            UpdateServerUpdateAutomationControlState();
             try { exitedProcess?.Dispose(); } catch { }
             if (roleInitializationFailure)
             {
@@ -1751,23 +1848,49 @@ SandboxVars = {
             if (restartAfterStop)
             {
                 var automatedRestart = restartAfterStopAutomated;
+                var applyServerUpdate = updateServerBeforeRestart;
                 restartAfterStop = false;
                 restartAfterStopAutomated = false;
                 workshopRestartInProgress = false;
+                updateServerBeforeRestart = false;
                 if (automatedRestart && automationRuntimeSuspended)
+                {
+                    serverUpdateRestartInProgress = false;
                     Log("自動化已暫停，因此取消本次自動重新啟動。");
+                }
                 else
                 {
+                    if (applyServerUpdate && !await ApplyPendingServerUpdateAsync())
+                    {
+                        serverUpdateRestartInProgress = false;
+                        SetStatus("PZ 本體更新失敗／保持停止", "#D9695F");
+                        Log("PZ 本體更新未通過驗證；為避免以半更新狀態啟動，伺服器保持停止。請查看記錄後手動重試更新。");
+                        UpdateServerUpdateStatus();
+                        return;
+                    }
+                    serverUpdateRestartInProgress = false;
                     Log("5 秒後重新啟動…");
                     await Task.Delay(5000);
-                    await StartServerAsync(false);
+                    if (automatedRestart && cancelAutomatedRestartAfterCurrentStop)
+                    {
+                        cancelAutomatedRestartAfterCurrentStop = false;
+                        SetStatus("已停止", "#71808A");
+                        Log("自動更新作業已完成，但使用者在過程中停用了自動化；伺服器保持停止，不會在背景自行重開。");
+                        UpdateWorkshopUpdateStatus();
+                        UpdateServerUpdateStatus();
+                        return;
+                    }
+                    await StartServerAsync(false, applyServerUpdate);
                 }
             }
             else
             {
                 workshopRestartInProgress = false;
+                serverUpdateRestartInProgress = false;
+                updateServerBeforeRestart = false;
                 if (!intentionalStop) Log("偵測到非預期停止；未自動啟動，請檢查主控台。");
                 UpdateWorkshopUpdateStatus();
+                UpdateServerUpdateStatus();
             }
             if (closeAfterServerStops)
             {
@@ -1808,8 +1931,14 @@ SandboxVars = {
             intentionalStop = true;
             restartAfterStop = restart;
             restartAfterStopAutomated = automated;
+            if (restart && serverUpdatePending)
+            {
+                serverUpdateRestartInProgress = true;
+                updateServerBeforeRestart = true;
+            }
             nextRestart = null;
             nextWorkshopUpdateAnnouncement = null;
+            nextServerUpdateAnnouncement = null;
             StopButton.IsEnabled = false; SetStatus(restart ? "正在安全重啟" : "正在安全關服", "#E1A84B");
             SendCommand("servermsg \"伺服器正在存檔，請稍候…\"");
             SendCommand("save");
@@ -1826,6 +1955,8 @@ SandboxVars = {
             {
                 restartAfterStop = false;
                 restartAfterStopAutomated = false;
+                updateServerBeforeRestart = false;
+                serverUpdateRestartInProgress = false;
                 Log("45 秒內未退出；為保護存檔，不強制終止程序。");
                 ActivateCliHealthAlarm("安全關服已等待 45 秒，PZ 仍未退出。");
                 StopButton.IsEnabled = true;
@@ -1836,6 +1967,8 @@ SandboxVars = {
             restartAfterStop = false;
             restartAfterStopAutomated = false;
             workshopRestartInProgress = false;
+            updateServerBeforeRestart = false;
+            serverUpdateRestartInProgress = false;
             if (serverProcess is { HasExited: false })
             {
                 StopButton.IsEnabled = true;
@@ -1949,6 +2082,7 @@ SandboxVars = {
         cliHealthAlarmActive = false;
         automationRuntimeSuspended = false;
         restartAfterStopAutomated = false;
+        cancelAutomatedRestartAfterCurrentStop = false;
         serverReadyForCommands = false;
         CliHealthBanner.Visibility = Visibility.Collapsed;
         ForceTerminateFrozenServerButton.IsEnabled = false;
@@ -2014,8 +2148,12 @@ SandboxVars = {
         nextRestart = null;
         nextWorkshopUpdateCheck = null;
         nextWorkshopUpdateAnnouncement = null;
+        nextServerUpdateCheck = null;
+        nextServerUpdateAnnouncement = null;
         nextPlayerQuery = DateTime.Now.AddSeconds(30);
         workshopRestartInProgress = false;
+        serverUpdateRestartInProgress = false;
+        updateServerBeforeRestart = false;
         if (restartAfterStopAutomated)
         {
             restartAfterStop = false;
@@ -2031,7 +2169,7 @@ SandboxVars = {
         ForceTerminateFrozenServerButton.IsEnabled = true;
         SetStatus("PZ CLI 無回應／自動化已暫停", "#D9695F");
         if (firstActivation)
-            Log("警報：連續兩次 `players` 沒有實際回傳，已暫停定時重啟、Workshop 檢查與公告。管理器不會自行強制關閉程序。");
+            Log("警報：連續兩次 `players` 沒有實際回傳，已暫停定時重啟、Workshop 與 PZ 本體更新檢查及公告。管理器不會自行強制關閉程序。");
     }
 
     private void RegisterCliHealthSuccess()
@@ -2045,6 +2183,7 @@ SandboxVars = {
             RenewAutomationCancellation();
             ScheduleNextRestart();
             ScheduleWorkshopUpdateCheck();
+            ScheduleServerUpdateCheck();
             SetStatus("執行中", "#4FC18B");
         }
         CliHealthBanner.Visibility = Visibility.Collapsed;
@@ -2058,14 +2197,21 @@ SandboxVars = {
         restartAfterStop = false;
         restartAfterStopAutomated = false;
         workshopRestartInProgress = false;
+        serverUpdateRestartInProgress = false;
+        updateServerBeforeRestart = false;
         automationCancellation.Cancel();
         nextRestart = null;
         nextWorkshopUpdateCheck = null;
         nextWorkshopUpdateAnnouncement = null;
+        nextServerUpdateCheck = null;
+        nextServerUpdateAnnouncement = null;
         pendingWorkshopUpdateIds.Clear();
+        serverUpdatePending = false;
+        requiredServerBuildId = 0;
         UpdateNextRestartText();
         UpdateWorkshopUpdateStatus();
-        Log("偵測到手動 quit：已取消本次工作階段的重啟倒數與模組更新自動化，不會在退出後自行重開。 ");
+        UpdateServerUpdateStatus();
+        Log("偵測到手動 quit：已取消本次工作階段的重啟倒數、模組與本體更新自動化，不會在退出後自行重開。 ");
     }
 
     private async void TestCliResponse_Click(object sender, RoutedEventArgs e)
@@ -2132,6 +2278,7 @@ SandboxVars = {
         PersistSettings();
         ScheduleNextRestart();
         ScheduleWorkshopUpdateCheck();
+        ScheduleServerUpdateCheck();
         MessageBox.Show("自動化設定已儲存。");
     }
 
@@ -4877,6 +5024,315 @@ SandboxVars = {
         UpdateWorkshopUpdateStatus();
     }
 
+    private void ScheduleServerUpdateCheck()
+    {
+        if (serverProcess is not { HasExited: false })
+        {
+            nextServerUpdateCheck = null;
+            UpdateServerUpdateStatus();
+            return;
+        }
+        if (!settings.AutoServerUpdate || automationRuntimeSuspended)
+        {
+            nextServerUpdateCheck = null;
+            nextServerUpdateAnnouncement = null;
+            serverUpdatePending = false;
+            requiredServerBuildId = 0;
+            UpdateServerUpdateStatus();
+            return;
+        }
+        nextServerUpdateCheck = DateTime.Now.AddMinutes(settings.ServerUpdateCheckMinutes);
+        if (!settings.ServerUpdateBroadcast)
+            nextServerUpdateAnnouncement = null;
+        UpdateServerUpdateStatus();
+    }
+
+    private void UpdateServerUpdateAutomationControlState()
+    {
+        if (AutoServerUpdateCheck == null || ServerUpdateCheckMinutesBox == null ||
+            ServerUpdateBroadcastCheck == null || ServerUpdateAnnouncementMinutesBox == null ||
+            ServerUpdateMessageBox == null)
+            return;
+        var serverRunning = serverProcess is { HasExited: false };
+        var checkEnabled = AutoServerUpdateCheck.IsChecked == true;
+        var broadcastEnabled = checkEnabled && ServerUpdateBroadcastCheck.IsChecked == true;
+        AutoServerUpdateCheck.IsEnabled = !serverUpdateOperationRunning;
+        ServerUpdateCheckMinutesBox.IsEnabled = !serverRunning && !serverUpdateOperationRunning && checkEnabled;
+        ServerUpdateBroadcastCheck.IsEnabled = !serverUpdateOperationRunning && checkEnabled;
+        ServerUpdateAnnouncementMinutesBox.IsEnabled = !serverRunning && !serverUpdateOperationRunning && broadcastEnabled;
+        ServerUpdateMessageBox.IsEnabled = !serverRunning && !serverUpdateOperationRunning && broadcastEnabled;
+    }
+
+    private async Task<bool> EnsureServerCurrentBeforeStartAsync(bool interactive)
+    {
+        if (!settings.AutoServerUpdate) return true;
+        if (!File.Exists(settings.SteamCmdPath))
+        {
+            ReportStartBlocker(interactive,
+                "已啟用 PZ 本體更新檢查，但找不到 SteamCMD。請先設定或安裝 SteamCMD。",
+                "無法檢查 PZ 本體版本");
+            return false;
+        }
+
+        PzServerBuildCheck result;
+        try
+        {
+            SetStatus("檢查 PZ 本體版本", "#E1A84B");
+            result = await PzServerUpdateService.CheckViaSteamCmdAsync(
+                settings.InstallDirectory, settings.SteamCmdPath, settings.BetaBranch,
+                CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            result = new(false, false, 0, 0, ex.Message);
+        }
+
+        if (!result.Checked)
+        {
+            Log($"PZ 本體更新：啟動前無法驗證版本：{result.Message}");
+            if (!interactive)
+            {
+                SetStatus("無法驗證 PZ 本體版本", "#D9695F");
+                return false;
+            }
+            var answer = MessageBox.Show(
+                "無法向 Steam 驗證目前 PZ Dedicated Server 是否為最新版。\n\n" +
+                $"原因：{result.Message}\n\n仍要啟動伺服器嗎？",
+                "無法驗證 PZ 本體版本", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            if (answer != MessageBoxResult.Yes) return false;
+            SetStatus("已停止", "#71808A");
+            return true;
+        }
+
+        installedServerBuildId = result.InstalledBuildId;
+        requiredServerBuildId = result.RequiredBuildId;
+        serverUpdatePending = result.UpdateAvailable;
+        if (!result.UpdateAvailable)
+        {
+            Log($"PZ 本體更新：Build {installedServerBuildId} 已是 Steam 最新版本。");
+            UpdateServerUpdateStatus();
+            SetStatus("已停止", "#71808A");
+            return true;
+        }
+
+        Log($"PZ 本體更新：啟動前偵測到新版本 Build {installedServerBuildId} → {requiredServerBuildId}；先更新再啟動。");
+        if (await ApplyPendingServerUpdateAsync()) return true;
+        if (interactive)
+            MessageBox.Show("PZ Dedicated Server 更新未成功；為避免以舊版開服，目前保持停止。請查看診斷記錄。",
+                "PZ 本體更新失敗", MessageBoxButton.OK, MessageBoxImage.Error);
+        return false;
+    }
+
+    private async Task CheckServerUpdatesAsync(CancellationToken cancellationToken)
+    {
+        if (serverProcess is not { HasExited: false } || !settings.AutoServerUpdate ||
+            Interlocked.Exchange(ref serverUpdateCheckRunning, 1) != 0)
+            return;
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var result = await PzServerUpdateService.CheckViaSteamCmdAsync(
+                settings.InstallDirectory, settings.SteamCmdPath, settings.BetaBranch,
+                cancellationToken);
+            if (!result.Checked)
+            {
+                Log($"PZ 本體更新檢查未完成：{result.Message}");
+                LocalizationService.SetFormattedText(ServerUpdateStatusText,
+                    "PZ 本體更新：無法驗證；將於 {0} 重試",
+                    nextServerUpdateCheck?.ToString("HH:mm") ?? "—");
+                return;
+            }
+
+            installedServerBuildId = result.InstalledBuildId;
+            requiredServerBuildId = result.RequiredBuildId;
+            var wasPending = serverUpdatePending;
+            serverUpdatePending = result.UpdateAvailable;
+            if (!serverUpdatePending)
+            {
+                if (wasPending) Log("PZ 本體更新：再次檢查後已是最新版本，不再排程停機。");
+                nextServerUpdateAnnouncement = null;
+                UpdateServerUpdateStatus();
+                return;
+            }
+
+            if (!wasPending)
+            {
+                nextServerUpdateAnnouncement = settings.ServerUpdateBroadcast ? DateTime.Now : null;
+                Log($"偵測到 PZ Dedicated Server 更新：Build {installedServerBuildId} → {requiredServerBuildId}。");
+            }
+            await EvaluatePendingServerUpdateAsync(cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            Log("PZ 本體更新自動化已取消。");
+        }
+        catch (Exception ex)
+        {
+            Log($"PZ 本體更新檢查失敗：{ex.Message}");
+            LocalizationService.SetFormattedText(ServerUpdateStatusText,
+                "PZ 本體更新：檢查失敗，將於 {0} 重試",
+                nextServerUpdateCheck?.ToString("HH:mm") ?? "—");
+        }
+        finally
+        {
+            Interlocked.Exchange(ref serverUpdateCheckRunning, 0);
+        }
+    }
+
+    private async Task EvaluatePendingServerUpdateAsync(CancellationToken cancellationToken)
+    {
+        if (!serverUpdatePending || serverProcess is not { HasExited: false } ||
+            serverUpdateRestartInProgress)
+            return;
+        cancellationToken.ThrowIfCancellationRequested();
+        var onlinePlayers = await QueryOnlinePlayersCoreAsync(cancellationToken, true);
+        if (onlinePlayers is null)
+        {
+            if (settings.ServerUpdateBroadcast)
+                nextServerUpdateAnnouncement = DateTime.Now.AddMinutes(
+                    Math.Min(settings.ServerUpdateCheckMinutes, settings.ServerUpdateAnnouncementMinutes));
+            LocalizationService.SetFormattedText(ServerUpdateStatusText,
+                "PZ 本體更新：無法確認在線人數，將於 {0} 再檢查",
+                (nextServerUpdateAnnouncement ?? nextServerUpdateCheck)?.ToString("HH:mm") ?? "—");
+            return;
+        }
+
+        if (onlinePlayers.Value == 0)
+        {
+            serverUpdateRestartInProgress = true;
+            updateServerBeforeRestart = true;
+            if (pendingWorkshopUpdateIds.Count > 0) workshopRestartInProgress = true;
+            LocalizationService.SetFormattedText(ServerUpdateStatusText,
+                "PZ 本體更新：Build {0} 待更新，正在安全關服",
+                requiredServerBuildId);
+            Log("PZ 本體有更新且已確認目前無玩家；先安全存檔關服，再由 SteamCMD 更新本體。這是獨立於 Workshop 的較長作業。");
+            await SafeStopAsync(true, true, cancellationToken);
+            if (serverProcess is { HasExited: false } && !restartAfterStop)
+            {
+                serverUpdateRestartInProgress = false;
+                updateServerBeforeRestart = false;
+                nextServerUpdateCheck = DateTime.Now.AddMinutes(settings.ServerUpdateCheckMinutes);
+            }
+            return;
+        }
+
+        if (settings.ServerUpdateBroadcast &&
+            (nextServerUpdateAnnouncement is null || DateTime.Now >= nextServerUpdateAnnouncement.Value))
+        {
+            SendCommand($"servermsg \"{FormatServerUpdateMessage()}\"");
+            nextServerUpdateAnnouncement = DateTime.Now.AddMinutes(settings.ServerUpdateAnnouncementMinutes);
+            Log($"已公告 PZ 本體更新；仍有 {onlinePlayers.Value} 位玩家，" +
+                $"{settings.ServerUpdateAnnouncementMinutes} 分鐘後才會再次公告。");
+        }
+        LocalizationService.SetFormattedText(ServerUpdateStatusText,
+            settings.ServerUpdateBroadcast
+                ? "PZ 本體更新：等待 {0} 位玩家離線；下次公告 {1}"
+                : "PZ 本體更新：等待 {0} 位玩家離線；公告已停用",
+            onlinePlayers.Value,
+            nextServerUpdateAnnouncement?.ToString("HH:mm") ?? "—");
+    }
+
+    private async Task<bool> ApplyPendingServerUpdateAsync()
+    {
+        if (!File.Exists(settings.SteamCmdPath))
+        {
+            Log("PZ 本體更新失敗：找不到 SteamCMD。");
+            return false;
+        }
+        if (serverUpdateOperationRunning) return false;
+        serverUpdateOperationRunning = true;
+        UpdateServerUpdateAutomationControlState();
+        try
+        {
+            SetStatus("正在更新 PZ 本體", "#E1A84B");
+            LocalizationService.SetText(ServerUpdateStatusText,
+                "PZ 本體更新：SteamCMD 執行中（最長等待 45 分鐘）");
+            var previousBuildId = PzServerUpdateService.ReadInstalledBuildId(
+                settings.InstallDirectory, settings.SteamCmdPath) ?? installedServerBuildId;
+            Log($"開始更新 PZ Dedicated Server（App ID {PzServerUpdateService.AppId}，本機 Build {previousBuildId}）；例行更新不執行 validate。");
+            var code = await RunProcessAsync(settings.SteamCmdPath,
+                PzServerUpdateService.BuildUpdateArguments(settings, false),
+                Path.GetDirectoryName(settings.SteamCmdPath) ?? AppContext.BaseDirectory,
+                timeout: TimeSpan.FromMinutes(45));
+            if (code != 0)
+            {
+                Log($"PZ 本體更新失敗：SteamCMD 結束碼 {code}；伺服器保持停止。");
+                return false;
+            }
+
+            var newBuildId = PzServerUpdateService.ReadInstalledBuildId(
+                settings.InstallDirectory, settings.SteamCmdPath);
+            if (!newBuildId.HasValue ||
+                (requiredServerBuildId > 0 && newBuildId.Value < requiredServerBuildId))
+            {
+                Log($"PZ 本體更新驗證失敗：更新後 Build ID " +
+                    $"{(newBuildId.HasValue ? newBuildId.Value : 0)}，預期至少 {requiredServerBuildId}；伺服器保持停止。");
+                return false;
+            }
+
+            installedServerBuildId = newBuildId.Value;
+            serverUpdatePending = false;
+            requiredServerBuildId = 0;
+            nextServerUpdateAnnouncement = null;
+            lastScheduleResult = $"PZ 本體已更新至 Build {installedServerBuildId}（{DateTime.Now:HH:mm:ss}）";
+            Log($"PZ Dedicated Server 更新完成並驗證 Build ID：{installedServerBuildId}。");
+            return true;
+        }
+        finally
+        {
+            serverUpdateOperationRunning = false;
+            UpdateServerUpdateAutomationControlState();
+            UpdateServerUpdateStatus();
+        }
+    }
+
+    private string FormatServerUpdateMessage()
+    {
+        var message = string.IsNullOrWhiteSpace(settings.ServerUpdateWarningMessage)
+            ? new ServerSettings().ServerUpdateWarningMessage
+            : settings.ServerUpdateWarningMessage.Trim();
+        return message.Replace("{build}", requiredServerBuildId.ToString(CultureInfo.InvariantCulture),
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void UpdateServerUpdateStatus()
+    {
+        if (ServerUpdateStatusText == null) return;
+        if (serverUpdateOperationRunning)
+        {
+            LocalizationService.SetText(ServerUpdateStatusText,
+                "PZ 本體更新：SteamCMD 執行中（最長等待 45 分鐘）");
+            return;
+        }
+        if (serverProcess is not { HasExited: false })
+        {
+            LocalizationService.SetText(ServerUpdateStatusText,
+                serverUpdatePending ? "PZ 本體更新：待更新；伺服器保持停止" : "PZ 本體更新：伺服器未啟動");
+            return;
+        }
+        if (automationRuntimeSuspended)
+        {
+            LocalizationService.SetText(ServerUpdateStatusText,
+                "PZ 本體更新：PZ CLI 無回應，已暫停自動化");
+            return;
+        }
+        if (!settings.AutoServerUpdate)
+        {
+            LocalizationService.SetText(ServerUpdateStatusText, "PZ 本體更新：已停用");
+            return;
+        }
+        if (serverUpdatePending)
+        {
+            LocalizationService.SetFormattedText(ServerUpdateStatusText,
+                "PZ 本體更新：Build {0} 待更新；等待玩家離線",
+                requiredServerBuildId);
+            return;
+        }
+        LocalizationService.SetFormattedText(ServerUpdateStatusText,
+            "PZ 本體更新：已排程；下次檢查 {0}",
+            nextServerUpdateCheck?.ToString("HH:mm") ?? "—");
+    }
+
     private void AutomationOptionChanged(object sender, RoutedEventArgs e)
     {
         if (suppressAutomationOptionEvents) return;
@@ -4887,14 +5343,27 @@ SandboxVars = {
             WorkshopUpdateBroadcastCheck.IsChecked = false;
             suppressAutomationOptionEvents = false;
         }
+        var serverCheckEnabled = AutoServerUpdateCheck?.IsChecked == true;
+        if (!serverCheckEnabled && ServerUpdateBroadcastCheck?.IsChecked == true)
+        {
+            suppressAutomationOptionEvents = true;
+            ServerUpdateBroadcastCheck.IsChecked = false;
+            suppressAutomationOptionEvents = false;
+        }
         UpdateWorkshopAutomationControlState();
+        UpdateServerUpdateAutomationControlState();
         if (!uiInitialized) return;
 
         settings.AutoRestart = AutoRestartCheck.IsChecked == true;
         settings.AutoWorkshopUpdate = checkEnabled;
         settings.WorkshopUpdateBroadcast = checkEnabled &&
             WorkshopUpdateBroadcastCheck?.IsChecked == true;
+        settings.AutoServerUpdate = serverCheckEnabled;
+        settings.ServerUpdateBroadcast = serverCheckEnabled &&
+            ServerUpdateBroadcastCheck?.IsChecked == true;
         PersistSettings();
+        if (restartAfterStopAutomated || serverUpdateOperationRunning)
+            cancelAutomatedRestartAfterCurrentStop = true;
 
         if (serverProcess is { HasExited: false })
         {
@@ -4910,11 +5379,22 @@ SandboxVars = {
                 pendingWorkshopUpdateIds.Clear();
                 nextWorkshopUpdateAnnouncement = null;
             }
+            serverUpdateRestartInProgress = false;
+            updateServerBeforeRestart = false;
+            if (!settings.AutoServerUpdate)
+            {
+                serverUpdatePending = false;
+                requiredServerBuildId = 0;
+                nextServerUpdateAnnouncement = null;
+            }
             ScheduleNextRestart();
             ScheduleWorkshopUpdateCheck();
+            ScheduleServerUpdateCheck();
             Log($"自動化已即時更新：定時重啟={(settings.AutoRestart ? "開" : "關")}、" +
                 $"模組檢查={(settings.AutoWorkshopUpdate ? "開" : "關")}、" +
-                $"玩家公告={(settings.WorkshopUpdateBroadcast ? "開" : "關")}。");
+                $"模組公告={(settings.WorkshopUpdateBroadcast ? "開" : "關")}、" +
+                $"PZ 本體檢查={(settings.AutoServerUpdate ? "開" : "關")}、" +
+                $"本體公告={(settings.ServerUpdateBroadcast ? "開" : "關")}。");
         }
     }
 
@@ -4942,26 +5422,40 @@ SandboxVars = {
         AutoRestartCheck.IsChecked = false;
         AutoWorkshopUpdateCheck.IsChecked = false;
         WorkshopUpdateBroadcastCheck.IsChecked = false;
+        AutoServerUpdateCheck.IsChecked = false;
+        ServerUpdateBroadcastCheck.IsChecked = false;
         suppressAutomationOptionEvents = false;
         settings.AutoRestart = false;
         settings.AutoWorkshopUpdate = false;
         settings.WorkshopUpdateBroadcast = false;
+        settings.AutoServerUpdate = false;
+        settings.ServerUpdateBroadcast = false;
         automationCancellation.Cancel();
+        if (restartAfterStopAutomated || serverUpdateOperationRunning)
+            cancelAutomatedRestartAfterCurrentStop = true;
         if (restartAfterStopAutomated)
         {
             restartAfterStop = false;
             restartAfterStopAutomated = false;
         }
         workshopRestartInProgress = false;
+        serverUpdateRestartInProgress = false;
+        updateServerBeforeRestart = false;
         nextRestart = null;
         nextWorkshopUpdateCheck = null;
         nextWorkshopUpdateAnnouncement = null;
+        nextServerUpdateCheck = null;
+        nextServerUpdateAnnouncement = null;
         pendingWorkshopUpdateIds.Clear();
+        serverUpdatePending = false;
+        requiredServerBuildId = 0;
         UpdateWorkshopAutomationControlState();
+        UpdateServerUpdateAutomationControlState();
         UpdateNextRestartText();
         UpdateWorkshopUpdateStatus();
+        UpdateServerUpdateStatus();
         PersistSettings();
-        Log("使用者已立即停用全部自動化；目前 PZ 程序不會被自動重啟或因模組更新而關服。");
+        Log("使用者已立即停用全部自動化；目前 PZ 程序不會被定時重啟，也不會因模組或本體更新而關服。");
     }
 
     private async Task CheckWorkshopUpdatesAsync(CancellationToken cancellationToken)
@@ -5074,10 +5568,17 @@ SandboxVars = {
         if (onlinePlayers.Value == 0)
         {
             workshopRestartInProgress = true;
+            if (serverUpdatePending)
+            {
+                serverUpdateRestartInProgress = true;
+                updateServerBeforeRestart = true;
+            }
             LocalizationService.SetFormattedText(WorkshopUpdateStatusText,
                 "模組更新：偵測到 {0} 個更新，正在安全重啟",
                 pendingWorkshopUpdateIds.Count);
-            Log("模組有更新且已確認目前無玩家；開始安全存檔、關服與重啟。");
+            Log(serverUpdatePending
+                ? "模組與 PZ 本體皆有更新且目前無玩家；合併成一次安全關服，本體更新完成後再重啟。"
+                : "模組有更新且已確認目前無玩家；開始安全存檔、關服與重啟。");
             await SafeStopAsync(true, true, cancellationToken);
             if (serverProcess is { HasExited: false } && !restartAfterStop)
             {
@@ -5270,6 +5771,21 @@ SandboxVars = {
             if (serverProcess is not { HasExited: false }) return;
             if (!serverReadyForCommands) return;
             var automationToken = automationCancellation.Token;
+            if (!automationRuntimeSuspended && settings.AutoServerUpdate &&
+                nextServerUpdateCheck is not null &&
+                DateTime.Now >= nextServerUpdateCheck.Value)
+            {
+                nextServerUpdateCheck = DateTime.Now.AddMinutes(settings.ServerUpdateCheckMinutes);
+                await CheckServerUpdatesAsync(automationToken);
+            }
+            if (!automationRuntimeSuspended && settings.AutoServerUpdate &&
+                settings.ServerUpdateBroadcast && serverUpdatePending &&
+                nextServerUpdateAnnouncement is not null &&
+                DateTime.Now >= nextServerUpdateAnnouncement.Value)
+            {
+                await EvaluatePendingServerUpdateAsync(automationToken);
+            }
+            if (serverProcess is not { HasExited: false }) return;
             if (!automationRuntimeSuspended && settings.AutoWorkshopUpdate &&
                 nextWorkshopUpdateCheck is not null &&
                 DateTime.Now >= nextWorkshopUpdateCheck.Value)
@@ -5802,6 +6318,9 @@ SandboxVars = {
         ScheduleWorkshopOverviewText.Text = nextWorkshopUpdateCheck.HasValue
             ? $"Workshop 檢查：{nextWorkshopUpdateCheck.Value:yyyy/MM/dd HH:mm:ss}"
             : "Workshop 檢查：未排程";
+        ScheduleServerUpdateOverviewText.Text = nextServerUpdateCheck.HasValue
+            ? $"PZ 本體檢查：{nextServerUpdateCheck.Value:yyyy/MM/dd HH:mm:ss}"
+            : "PZ 本體檢查：未排程";
         ScheduleLastResultText.Text = $"最近結果：{lastScheduleResult}";
     }
 
