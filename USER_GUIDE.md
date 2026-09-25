@@ -135,6 +135,17 @@
 
 Steam 查詢採節流與隨機間隔。遇到 HTTP 429 時依 `Retry-After` 或指數退避重試；持續受限時停止本次後續網路查詢並沿用成功快取，不把既有依賴誤存為空白。
 
+### 可用性與執行期 ERROR
+
+- 「檢查 MOD 可用性」會查詢每個 Workshop ID，並標示可用、已下架／找不到、私人／拒絕存取、作者標示停止維護或 Steam 未回傳項目。
+- 同時檢查本機是否已下載，以及是否存在可解析的 Build 42 `mod.info`。
+- 健康問題只顯示標籤，永遠不會自動停用、移出或刪除 MOD；管理員可先保留既有玩家仍能使用的檔案，再自行決定替代方案。
+- 伺服器運行時，管理器會從 `Lua(MOD:...)` 與 `steamapps/workshop/content/108600/<ID>` 路徑歸因錯誤，在清單顯示累計次數、最後時間與摘要。
+- 同一錯誤持續出現時次數會增加，方便找出最常發生問題的 MOD；無法可靠對應來源的普通 PZ 錯誤不會被猜測歸因。
+- 管理器只能讀取伺服器程序輸出。若 ERROR 只發生在某位玩家的客戶端，仍需玩家提供 Error Magnifier 截圖或自己的 `console.txt`，管理器不會也不能遠端讀取玩家電腦。
+- ERROR 摘要在保存前會清除本機絕對路徑、Steam ID、IP 與 GUID；資料位於 `%LOCALAPPDATA%\PZServerManager\mod-runtime-issues.json`。
+- 「清除 ERROR 計數」只清除管理器的歸因統計，不刪除 PZ LOG、MOD 或伺服器設定。
+
 ### 依賴與排序
 
 - Steam Required Items 是作者頁面的建議／依賴候選，永遠由使用者決定。

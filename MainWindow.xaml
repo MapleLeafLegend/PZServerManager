@@ -17,7 +17,7 @@
       <StackPanel Orientation="Horizontal">
         <TextBlock Text="BUILD 42 伺服器管理器" FontWeight="SemiBold" FontSize="23"/>
        <Border Background="#8A641F" CornerRadius="3" Padding="7,2" Margin="10,5,0,3">
-        <TextBlock x:Name="HeaderVersionText" Text="v2.0.1" FontWeight="Bold" FontSize="12" VerticalAlignment="Center"/>
+        <TextBlock x:Name="HeaderVersionText" Text="v2.0.2" FontWeight="Bold" FontSize="12" VerticalAlignment="Center"/>
        </Border>
       </StackPanel>
      </StackPanel>
@@ -527,6 +527,9 @@
                <Button x:Name="ResolveNewModsButton" Content="加入並解析" Click="ResolveNewMods_Click" Background="#8A641F"/>
                <Button x:Name="ResolveModsButton" Content="重新檢查全部" Click="ResolveMods_Click" Background="#297052"/>
                <Button Content="重新掃描已加入" Click="RefreshLocalMods_Click"/>
+               <Button x:Name="CheckModHealthButton" Content="檢查 MOD 可用性"
+                Click="CheckModHealth_Click" Background="#297052"
+                ToolTip="只檢查 Steam 狀態與本機完整性，不會下載、停用或移除 MOD"/>
              </StackPanel>
              <TextBlock Grid.Column="1" x:Name="ResolvedModsText" Text="尚未解析" VerticalAlignment="Center"
               Foreground="#AFC0C8" Margin="12,0" TextTrimming="CharacterEllipsis"/>
@@ -569,11 +572,14 @@
              <ComboBox x:Name="ModFilterCombo" Grid.Column="1" Margin="4" SelectionChanged="ModFilterCombo_SelectionChanged">
               <ComboBoxItem Tag="All">全部項目</ComboBoxItem><ComboBoxItem Tag="Enabled">已啟用</ComboBoxItem>
               <ComboBoxItem Tag="Disabled">未啟用</ComboBoxItem><ComboBoxItem Tag="Warnings">需要確認</ComboBoxItem>
+              <ComboBoxItem Tag="Health">可用性問題</ComboBoxItem><ComboBoxItem Tag="Errors">有 ERROR</ComboBoxItem>
               <ComboBoxItem Tag="Maps">地圖</ComboBoxItem><ComboBoxItem Tag="Dependencies">框架／依賴</ComboBoxItem>
              </ComboBox>
              <StackPanel Grid.Column="2" Orientation="Horizontal">
               <Button Content="勾選目前結果" Click="SelectVisibleMods_Click"/>
               <Button Content="取消目前結果" Click="ClearVisibleMods_Click"/>
+              <Button Content="清除 ERROR 計數" Click="ClearModErrorCounts_Click"
+               ToolTip="不刪除遊戲 LOG、MOD 或設定"/>
              </StackPanel>
             </Grid>
             <Grid Grid.Row="1">
@@ -594,6 +600,8 @@
                 <DataGridTextColumn Header="模組名稱" Binding="{Binding ModName}" Width="1.5*" IsReadOnly="True"/>
                 <DataGridTextColumn Header="Workshop ID" Binding="{Binding WorkshopId}" Width="110" IsReadOnly="True"/>
                 <DataGridTextColumn Header="Mod ID" Binding="{Binding ModId}" Width="1.2*" IsReadOnly="True"/>
+                <DataGridTextColumn Header="健康標籤" Binding="{Binding HealthStatus}" Width="150" IsReadOnly="True"/>
+                <DataGridTextColumn Header="ERROR" Binding="{Binding RuntimeErrorCount}" Width="65" IsReadOnly="True"/>
                 <DataGridTextColumn Header="狀態" Binding="{Binding Status}" Width="1.2*" IsReadOnly="True"/>
               </DataGrid.Columns>
              </DataGrid>
@@ -622,7 +630,19 @@
                 <TextBlock Text="選擇規則" Foreground="#E1A84B" FontWeight="Bold"/>
                 <TextBlock Text="{Binding SelectedItem.SelectionPolicy, ElementName=ResolvedModsGrid}" TextWrapping="Wrap" Margin="0,2,0,10"/>
                 <TextBlock Text="客戶端判定" Foreground="#E1A84B" FontWeight="Bold"/>
-                <TextBlock Text="{Binding SelectedItem.ClientPolicy, ElementName=ResolvedModsGrid}" TextWrapping="Wrap"/>
+                <TextBlock Text="{Binding SelectedItem.ClientPolicy, ElementName=ResolvedModsGrid}" TextWrapping="Wrap" Margin="0,2,0,10"/>
+                <TextBlock Text="MOD 健康" Foreground="#E1A84B" FontWeight="Bold"/>
+                <TextBlock Text="{Binding SelectedItem.HealthStatus, ElementName=ResolvedModsGrid}"
+                 TextWrapping="Wrap" Margin="0,2,0,10"/>
+                <TextBlock Text="執行期 ERROR" Foreground="#E1A84B" FontWeight="Bold"/>
+                <TextBlock Text="{Binding SelectedItem.RuntimeErrorCount, ElementName=ResolvedModsGrid,
+                 StringFormat=累計 {0} 次}" TextWrapping="Wrap" Margin="0,2,0,3"/>
+                <TextBlock Text="{Binding SelectedItem.LastRuntimeErrorAt, ElementName=ResolvedModsGrid}"
+                 TextWrapping="Wrap" Margin="0,0,0,3"/>
+                <TextBlock Text="{Binding SelectedItem.LastRuntimeErrorSummary, ElementName=ResolvedModsGrid}"
+                 TextWrapping="Wrap"/>
+                <TextBlock Text="只統計伺服器控制台可歸因的錯誤；純客戶端 ERROR 仍需玩家提供 Error Magnifier 截圖或 console.txt。"
+                 Foreground="#AFC0C8" TextWrapping="Wrap" Margin="0,8,0,0"/>
                </StackPanel>
               </ScrollViewer>
              </GroupBox>

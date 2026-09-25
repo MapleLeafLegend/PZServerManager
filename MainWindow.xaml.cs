@@ -38,6 +38,8 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, string> workshopTitles = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, List<string>> workshopRequirements = new(StringComparer.OrdinalIgnoreCase);
     private readonly WorkshopMetadataCache workshopMetadataCache = WorkshopMetadataCache.Load();
+    private readonly ModRuntimeIssueStore modRuntimeIssueStore = ModRuntimeIssueStore.Load();
+    private readonly ModRuntimeErrorTracker modRuntimeErrorTracker;
     private readonly List<ConfigValueRow> inspectedRows = new();
     private readonly List<ConfigValueRow> featuredIniRows = new();
     private readonly List<ConfigValueRow> featuredSandboxRows = new();
@@ -224,6 +226,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        modRuntimeErrorTracker = new ModRuntimeErrorTracker(modRuntimeIssueStore);
         LocalizationService.Reload();
         MergeSettingsTabs();
         Title = $"PZ Build 42 伺服器管理器 v{AppVersion}";
@@ -268,6 +271,7 @@ public partial class MainWindow : Window
         AddHandler(ComboBox.SelectionChangedEvent, new SelectionChangedEventHandler(ConfigControlChanged));
         Closing += async (_, e) =>
         {
+            modRuntimeIssueStore.Save();
             if (serverUpdateOperationRunning)
             {
                 e.Cancel = true;
@@ -1751,6 +1755,14 @@ SandboxVars = {
     private void HandleServerOutput(string line, bool isError)
     {
         Log(isError ? "[伺服器] " + line : line);
+        if (line.Contains("Lua(MOD:", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("workshop\\content\\108600", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("workshop/content/108600", StringComparison.OrdinalIgnoreCase))
+            _ = Dispatcher.InvokeAsync(() =>
+            {
+                if (modRuntimeErrorTracker.Process(line, resolvedModEntries))
+                    RefreshModGrid();
+            }, DispatcherPriority.Background);
         if (capturePlayerQueryOutput)
         {
             lock (playerQueryLock) playerQueryOutput.Add(line);
@@ -2613,13 +2625,26 @@ SandboxVars = {
                 ? await DiscoverWorkshopDependenciesAsync(checkRoots, fullScan)
                 : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var id in refreshedIds)
-                workshopMetadataCache.Items[id] = new WorkshopCacheItem
-                {
-                    Title = workshopTitles.GetValueOrDefault(id, id),
-                    Requirements = workshopRequirements.GetValueOrDefault(id, new List<string>()),
-                    CheckedUtc = DateTime.UtcNow
-                };
+            {
+                if (!workshopMetadataCache.Items.TryGetValue(id, out var cached))
+                    workshopMetadataCache.Items[id] = cached = new WorkshopCacheItem();
+                cached.Title = workshopTitles.GetValueOrDefault(id, id);
+                cached.Requirements =
+                    workshopRequirements.GetValueOrDefault(id, new List<string>());
+                cached.CheckedUtc = DateTime.UtcNow;
+            }
             workshopMetadataCache.Save();
+            try
+            {
+                var healthIds = (fullScan ? roots : pendingIds)
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (healthIds.Count > 0)
+                    await RefreshWorkshopHealthAsync(healthIds, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                Log($"Steam MOD 可用性檢查失敗，保留上次狀態：{ex.Message}");
+            }
             var discoveredIds = CollectReachableWorkshopIds(roots);
             RefreshWorkshopDependencyCandidates(roots, discoveredIds);
             var downloadIds = (fullScan ? originalManagedIds : pendingIds)
@@ -3573,15 +3598,66 @@ SandboxVars = {
     private void RefreshModGrid()
     {
         var selected = ResolvedModsGrid.SelectedItem as ModEntry;
+        ApplyModHealthAndRuntimeData();
         for (var i = 0; i < resolvedModEntries.Count; i++)
             resolvedModEntries[i].Order = i + 1;
         ResolvedModsGrid.ItemsSource = null;
         var enabled = resolvedModEntries.Count(entry => entry.Enabled && entry.CanEnable);
-        var warnings = resolvedModEntries.Count(entry => entry.Status != "可用");
-        ResolvedModsText.Text = $"共 {resolvedModEntries.Count} 個清單項目；已啟用 {enabled}；需確認 {warnings}";
+        var warnings = resolvedModEntries.Count(entry =>
+            entry.Status != "可用" || entry.HasHealthIssue || entry.RuntimeErrorCount > 0);
+        var errors = modRuntimeIssueStore.TotalCount;
+        ResolvedModsText.Text =
+            $"共 {resolvedModEntries.Count} 個清單項目；已啟用 {enabled}；需確認 {warnings}；已歸因 ERROR {errors}";
         ApplyModFilter();
         if (selected != null && ResolvedModsGrid.Items.Contains(selected))
             ResolvedModsGrid.SelectedItem = selected;
+    }
+
+    private void ApplyModHealthAndRuntimeData()
+    {
+        foreach (var entry in resolvedModEntries)
+        {
+            var labels = new List<string>();
+            var hasHealthIssue = false;
+            if (entry.HasWorkshopId)
+            {
+                if (workshopMetadataCache.Items.TryGetValue(entry.WorkshopId, out var cached) &&
+                    !string.IsNullOrWhiteSpace(cached.Availability) &&
+                    cached.Availability != "未檢查")
+                {
+                    labels.Add(LocalizationService.Translate(cached.Availability));
+                    hasHealthIssue = cached.Availability != "可用";
+                }
+                else
+                    labels.Add(LocalizationService.Translate("尚未檢查"));
+                if (!IsWorkshopDownloaded(entry.WorkshopId))
+                {
+                    labels.Add(LocalizationService.Translate("本機未下載"));
+                    hasHealthIssue = true;
+                }
+                else if (string.IsNullOrWhiteSpace(entry.SourceFile))
+                {
+                    labels.Add(LocalizationService.Translate("內容不完整／無 Build 42 Mod ID"));
+                    hasHealthIssue = true;
+                }
+            }
+            else if (entry.IsLocalOnly)
+                labels.Add(LocalizationService.Translate("本機模組"));
+            else
+            {
+                labels.Add(LocalizationService.Translate("來源未解析"));
+                hasHealthIssue = true;
+            }
+
+            entry.HealthStatus = string.Join("；", labels.Distinct());
+            entry.HasHealthIssue = hasHealthIssue;
+            var issue = modRuntimeIssueStore.GetFor(entry);
+            entry.RuntimeErrorCount = issue?.Count ?? 0;
+            entry.LastRuntimeErrorAt = issue == null
+                ? "—" : issue.LastSeenUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
+            entry.LastRuntimeErrorSummary = issue?.LastSummary ??
+                LocalizationService.Translate("尚無已歸因錯誤");
+        }
     }
 
     private void ModEnabledCheck_Click(object sender, RoutedEventArgs e)
@@ -5481,17 +5557,16 @@ SandboxVars = {
                 return;
             }
 
+            var remote = await FetchPublishedWorkshopUpdateTimesAsync(ids, cancellationToken);
             var installed = ReadInstalledWorkshopUpdateTimes(ids);
             if (installed.Count == 0)
             {
                 LocalizationService.SetFormattedText(WorkshopUpdateStatusText,
-                    "模組更新：找不到本機版本紀錄；下次檢查 {0}",
-                    nextWorkshopUpdateCheck?.ToString("HH:mm") ?? "—");
+                    "模組更新：{0} 個可用性問題；未自動移除", ids.Count);
                 Log("找不到 appworkshop_108600.acf 的本機 timeupdated；為避免誤判，不會自動重啟。");
                 return;
             }
 
-            var remote = await FetchPublishedWorkshopUpdateTimesAsync(ids, cancellationToken);
             var outdated = ids.Where(id =>
                     installed.TryGetValue(id, out var localTime) &&
                     remote.TryGetValue(id, out var remoteTime) &&
@@ -5502,6 +5577,11 @@ SandboxVars = {
             foreach (var id in outdated) pendingWorkshopUpdateIds.Add(id);
 
             var missingLocal = ids.Count(id => !installed.ContainsKey(id));
+            var healthProblems = ids.Count(id =>
+                !installed.ContainsKey(id) ||
+                workshopMetadataCache.Items.TryGetValue(id, out var cached) &&
+                !string.IsNullOrWhiteSpace(cached.Availability) &&
+                cached.Availability is not "可用" and not "未檢查");
             if (missingLocal > 0)
                 Log($"{missingLocal} 個 Workshop 項目沒有本機 timeupdated，已略過以避免誤判。");
 
@@ -5510,9 +5590,14 @@ SandboxVars = {
                 if (previouslyPending) Log("待更新模組已完成更新，本次不再需要重啟。");
                 nextWorkshopUpdateAnnouncement = null;
                 lastKnownOnlinePlayerCount = null;
-                LocalizationService.SetFormattedText(WorkshopUpdateStatusText,
-                    "模組更新：已是最新；下次檢查 {0}",
-                    nextWorkshopUpdateCheck?.ToString("HH:mm") ?? "—");
+                if (healthProblems > 0)
+                    LocalizationService.SetFormattedText(WorkshopUpdateStatusText,
+                        "模組更新：{0} 個可用性問題；未自動移除",
+                        healthProblems);
+                else
+                    LocalizationService.SetFormattedText(WorkshopUpdateStatusText,
+                        "模組更新：已是最新；下次檢查 {0}",
+                        nextWorkshopUpdateCheck?.ToString("HH:mm") ?? "—");
                 return;
             }
 
@@ -5673,48 +5758,55 @@ SandboxVars = {
     private async Task<Dictionary<string, long>> FetchPublishedWorkshopUpdateTimesAsync(
         IReadOnlyList<string> ids, CancellationToken cancellationToken)
     {
-        using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("PZServerManager/" + AppVersion);
+        var details = await WorkshopHealthService.FetchAsync(
+            ids, "PZServerManager/" + AppVersion, cancellationToken);
+        ApplyWorkshopHealthResults(details);
         var result = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        foreach (var batch in ids.Chunk(100))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var values = new List<KeyValuePair<string, string>>
-            {
-                new("itemcount", batch.Length.ToString(CultureInfo.InvariantCulture))
-            };
-            for (var index = 0; index < batch.Length; index++)
-                values.Add(new($"publishedfileids[{index}]", batch[index]));
-            using var response = await client.PostAsync(
-                "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/",
-                new FormUrlEncodedContent(values), cancellationToken);
-            response.EnsureSuccessStatusCode();
-            var json = await response.Content.ReadAsStringAsync(cancellationToken);
-            foreach (var pair in ParsePublishedWorkshopUpdateTimes(json))
-                result[pair.Key] = pair.Value;
-        }
+        foreach (var detail in details.Values.Where(detail =>
+                     detail.ResultCode == 1 && detail.TimeUpdated > 0))
+            result[detail.WorkshopId] = detail.TimeUpdated;
         return result;
+    }
+
+    private async Task RefreshWorkshopHealthAsync(
+        IReadOnlyList<string> ids, CancellationToken cancellationToken)
+    {
+        var details = await WorkshopHealthService.FetchAsync(
+            ids, "PZServerManager/" + AppVersion, cancellationToken);
+        ApplyWorkshopHealthResults(details);
+    }
+
+    private void ApplyWorkshopHealthResults(
+        IReadOnlyDictionary<string, WorkshopHealthResult> details)
+    {
+        foreach (var detail in details.Values)
+        {
+            if (!workshopMetadataCache.Items.TryGetValue(detail.WorkshopId, out var cached))
+                workshopMetadataCache.Items[detail.WorkshopId] = cached = new WorkshopCacheItem();
+            if (!string.IsNullOrWhiteSpace(detail.Title))
+            {
+                cached.Title = detail.Title;
+                workshopTitles[detail.WorkshopId] = detail.Title;
+            }
+            cached.Availability = detail.Availability;
+            cached.ResultCode = detail.ResultCode;
+            cached.AvailabilityCheckedUtc = DateTime.UtcNow;
+            cached.TimeUpdated = detail.TimeUpdated;
+        }
+        workshopMetadataCache.Save();
+        if (uiInitialized && Dispatcher.CheckAccess())
+        {
+            ApplyModHealthAndRuntimeData();
+            ApplyModFilter();
+        }
     }
 
     private static Dictionary<string, long> ParsePublishedWorkshopUpdateTimes(string json)
     {
         var result = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        using var document = JsonDocument.Parse(json);
-        if (!document.RootElement.TryGetProperty("response", out var response) ||
-            !response.TryGetProperty("publishedfiledetails", out var details) ||
-            details.ValueKind != JsonValueKind.Array)
-            return result;
-        foreach (var item in details.EnumerateArray())
-        {
-            if (!item.TryGetProperty("result", out var itemResult) ||
-                itemResult.GetInt32() != 1 ||
-                !item.TryGetProperty("publishedfileid", out var idElement) ||
-                !item.TryGetProperty("time_updated", out var timeElement))
-                continue;
-            var id = idElement.GetString() ?? "";
-            if (id.Length == 0 || !timeElement.TryGetInt64(out var time)) continue;
-            result[id] = time;
-        }
+        foreach (var item in WorkshopHealthService.Parse(json)
+                     .Where(item => item.ResultCode == 1 && item.TimeUpdated > 0))
+            result[item.WorkshopId] = item.TimeUpdated;
         return result;
     }
 
@@ -6159,14 +6251,63 @@ SandboxVars = {
         var filter = (ModFilterCombo?.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "All";
         var visible = resolvedModEntries.Where(entry =>
             (query.Length == 0 || (entry.WorkshopId + " " + entry.WorkshopTitle + " " + entry.ModId + " " +
-                entry.ModName + " " + entry.Category + " " + entry.Status + " " + entry.Dependencies + " " +
+                entry.ModName + " " + entry.Category + " " + entry.Status + " " + entry.HealthStatus + " " +
+                entry.LastRuntimeErrorSummary + " " + entry.Dependencies + " " +
                 string.Join(' ', entry.MapFolders)).Contains(query, StringComparison.CurrentCultureIgnoreCase)) &&
              (filter == "All" || filter == "Enabled" && entry.Enabled && entry.CanEnable ||
-              filter == "Disabled" && !entry.Enabled || filter == "Warnings" && entry.Status != "可用" ||
+              filter == "Disabled" && !entry.Enabled ||
+              filter == "Warnings" && (entry.Status != "可用" || entry.HasHealthIssue ||
+                                       entry.RuntimeErrorCount > 0) ||
+             filter == "Health" && entry.HasHealthIssue ||
+             filter == "Errors" && entry.RuntimeErrorCount > 0 ||
              filter == "Maps" && entry.MapFolders.Count > 0 ||
              filter == "Dependencies" && entry.Requires.Count > 0)).ToList();
         ResolvedModsGrid.ItemsSource = visible;
-        ResolvedModsText.Text = $"顯示 {visible.Count} / {resolvedModEntries.Count}；已啟用 {resolvedModEntries.Count(x => x.Enabled && x.CanEnable)}";
+        ResolvedModsText.Text =
+            $"顯示 {visible.Count} / {resolvedModEntries.Count}；已啟用 {resolvedModEntries.Count(x => x.Enabled && x.CanEnable)}；問題 {resolvedModEntries.Count(x => x.HasHealthIssue)}；ERROR {modRuntimeIssueStore.TotalCount}";
+    }
+
+    private async void CheckModHealth_Click(object sender, RoutedEventArgs e)
+    {
+        var ids = managedWorkshopIds.Concat(resolvedModEntries.Select(entry => entry.WorkshopId))
+            .Where(id => ulong.TryParse(id, out _))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (ids.Count == 0)
+        {
+            ResolvedModsText.Text = "目前沒有可檢查的 Workshop ID。";
+            return;
+        }
+        CheckModHealthButton.IsEnabled = false;
+        ModResolveProgress.Visibility = Visibility.Visible;
+        try
+        {
+            await RefreshWorkshopHealthAsync(ids, CancellationToken.None);
+            UpdateModEntryDiagnostics();
+            RefreshModGrid();
+            var problems = resolvedModEntries.Count(entry => entry.HasHealthIssue);
+            ResolvedModsText.Text = problems == 0
+                ? $"已檢查 {ids.Count} 個 Workshop；未發現可用性問題。"
+                : $"已檢查 {ids.Count} 個 Workshop；{problems} 個清單項目需要確認。";
+        }
+        catch (Exception ex)
+        {
+            Log($"MOD 健康檢查失敗：{ex.Message}");
+            ResolvedModsText.Text = "Steam 檢查暫時失敗；保留上次狀態，未停用任何 MOD。";
+        }
+        finally
+        {
+            CheckModHealthButton.IsEnabled = true;
+            ModResolveProgress.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void ClearModErrorCounts_Click(object sender, RoutedEventArgs e)
+    {
+        if (MessageBox.Show("只清除管理器累計的 MOD ERROR 次數與摘要，不會刪除遊戲 LOG、MOD 或設定。確定繼續？",
+                "清除 MOD ERROR 紀錄", MessageBoxButton.YesNo, MessageBoxImage.Question) !=
+            MessageBoxResult.Yes) return;
+        modRuntimeIssueStore.Clear();
+        RefreshModGrid();
     }
 
     private void SelectVisibleMods_Click(object sender, RoutedEventArgs e)

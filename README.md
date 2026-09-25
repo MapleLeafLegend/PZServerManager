@@ -1,6 +1,6 @@
 # PZ Build 42 伺服器管理器
 
-目前版本：**v2.0.1**
+目前版本：**v2.0.2**
 
 專為 Project Zomboid Build 42 Stable Dedicated Server 設計的 Windows 圖形化管理工具，提供安裝導引、設定檔管理、MOD 管理、定時重啟、備份、存檔關服與診斷功能。
 
@@ -38,6 +38,8 @@ Windows Server Core 缺少 WPF 圖形元件，因此不支援。
 - 提供基礎與進階圖形化設定，包括玩家、生存、世界、物資、殭屍、反作弊、MOD 與伺服器權限。
 - 管理多組伺服器設定檔，可建立乾淨 B42 預設、複製並重新命名，而不複製世界或玩家資料。
 - 管理 Workshop、Mod ID、依賴、載入順序、地圖與重生點；Required Items 永遠由使用者決定是否加入。
+- 檢查 Workshop 可用性並標示下架、私人、停止維護、本機缺失或內容不完整；只警告管理員，不會自動停用或移除既有 MOD。
+- 從 PZ 輸出的 `Lua(MOD:...)` 與 Workshop 路徑歸因執行期錯誤，保存各 MOD 的累計次數、最後發生時間與已清理隱私的摘要。
 - 提供即時控制台、獨立存檔、安全關服、定時重啟、重啟前 ZIP 備份與自訂公告。
 - 顯示在線玩家，檢查 Workshop 更新；有人時先公告，無人時才安全重啟更新。
 - 另行檢查 PZ Dedicated Server（App ID `380870`）Build 更新；本體與 Workshop 各自排程及公告，安全關服後才執行較長的 SteamCMD 更新，驗證 Build ID 成功才重啟。

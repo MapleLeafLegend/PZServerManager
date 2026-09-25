@@ -8,6 +8,10 @@ public sealed class WorkshopCacheItem
     public string Title { get; set; } = "";
     public List<string> Requirements { get; set; } = new();
     public DateTime CheckedUtc { get; set; }
+    public string Availability { get; set; } = "未檢查";
+    public int ResultCode { get; set; }
+    public DateTime AvailabilityCheckedUtc { get; set; }
+    public long TimeUpdated { get; set; }
 }
 
 public sealed class WorkshopMetadataCache

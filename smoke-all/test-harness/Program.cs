@@ -20,6 +20,8 @@ internal static class Program
     [STAThread]
     private static int Main()
     {
+        if (Environment.GetEnvironmentVariable("PZ_MOD_HEALTH_SMOKE") == "1")
+            return RunModHealthSmoke();
         if (Environment.GetEnvironmentVariable("PZ_SERVER_UPDATE_SMOKE") == "1")
             return RunServerUpdateSmoke();
 
@@ -950,6 +952,66 @@ internal static class Program
             Console.Error.WriteLine(exception);
             try { window?.Close(); } catch { }
             try { application?.Shutdown(); } catch { }
+            return 1;
+        }
+    }
+
+    private static int RunModHealthSmoke()
+    {
+        try
+        {
+            var json = "{\"response\":{\"publishedfiledetails\":[" +
+                "{\"publishedfileid\":\"100\",\"result\":1,\"title\":\"Normal Mod\",\"time_updated\":10}," +
+                "{\"publishedfileid\":\"200\",\"result\":1,\"title\":\"Old Mod [DISCONTINUED]\",\"time_updated\":20}," +
+                "{\"publishedfileid\":\"300\",\"result\":9}," +
+                "{\"publishedfileid\":\"400\",\"result\":15}]}}";
+            var health = WorkshopHealthService.Parse(json).ToDictionary(x => x.WorkshopId);
+            Assert(health["100"].Availability == "可用" && !health["100"].HasProblem,
+                "Available Workshop item was flagged.");
+            Assert(health["200"].Availability == "作者標示停止維護" && health["200"].HasProblem,
+                "Discontinued title was not flagged.");
+            Assert(health["300"].Availability == "已下架／找不到",
+                "EResult 9 was not mapped to missing.");
+            Assert(health["400"].Availability == "私人／拒絕存取",
+                "EResult 15 was not mapped to access denied.");
+
+            var entries = new List<ModEntry>
+            {
+                new() { WorkshopId = "2950902979", ModId = "EquipmentUI",
+                    ModName = "Equipment UI", WorkshopTitle = "Equipment UI" },
+                new() { WorkshopId = "999", ModId = "TrueMusicAddon",
+                    ModName = "True Music Addon: Kobaryo" }
+            };
+            var pathError = ModRuntimeErrorTracker.Identify(
+                @"ERROR D:\SteamLibrary\steamapps\workshop\content\108600\2950902979\mods\EquipmentUI\media\lua\client\bad.lua",
+                entries);
+            Assert(pathError?.WorkshopId == "2950902979",
+                "Workshop path error was not attributed.");
+            var luaError = ModRuntimeErrorTracker.Identify(
+                "Lua(MOD:True Music Addon: Kobaryo): attempted index of non-table", entries);
+            Assert(luaError?.ModId == "TrueMusicAddon",
+                "Lua MOD marker was not attributed.");
+            var unknownLuaError = ModRuntimeErrorTracker.Identify(
+                "Lua(MOD:Removed Tomorrow): attempted index of nil", entries);
+            Assert(unknownLuaError?.ModName == "Removed Tomorrow",
+                "Unknown Lua MOD marker was discarded instead of retained.");
+            var privateSegment = "Private" + "User";
+            var accountId = new string('7', 17);
+            var ipAddress = string.Join('.', new[] { "192", "0", "2", "10" });
+            var macAddress = string.Join(':', new[] { "00", "11", "22", "33", "44", "55" });
+            var privatePath = Path.Combine("C:", "Users", privateSegment, "server", "mods",
+                "Example", "media", "bad.lua");
+            var sanitized = ModRuntimeIssueStore.SanitizeSummary(
+                $"{privatePath} {accountId} {ipAddress} {macAddress}");
+            Assert(!sanitized.Contains(privateSegment) && !sanitized.Contains(accountId) &&
+                   !sanitized.Contains(ipAddress) && !sanitized.Contains(macAddress),
+                "Runtime error privacy sanitization failed.");
+            Console.WriteLine("MOD_HEALTH_SMOKE_OK");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex);
             return 1;
         }
     }

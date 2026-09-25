@@ -25,6 +25,11 @@ public sealed class ModEntry
     public string Ordering { get; set; } = "無";
     public string SelectionPolicy { get; set; } = "可獨立選擇";
     public string Status { get; set; } = "可用";
+    public string HealthStatus { get; set; } = "尚未檢查";
+    public bool HasHealthIssue { get; set; }
+    public int RuntimeErrorCount { get; set; }
+    public string LastRuntimeErrorAt { get; set; } = "—";
+    public string LastRuntimeErrorSummary { get; set; } = "尚無已歸因錯誤";
     public List<string> Requires { get; set; } = new();
     public List<string> LoadBefore { get; set; } = new();
     public List<string> LoadAfter { get; set; } = new();
