@@ -17,7 +17,7 @@
       <StackPanel Orientation="Horizontal">
         <TextBlock Text="BUILD 42 伺服器管理器" FontWeight="SemiBold" FontSize="23"/>
        <Border Background="#8A641F" CornerRadius="3" Padding="7,2" Margin="10,5,0,3">
-        <TextBlock x:Name="HeaderVersionText" Text="v2.1.0" FontWeight="Bold" FontSize="12" VerticalAlignment="Center"/>
+        <TextBlock x:Name="HeaderVersionText" Text="v2.1.1" FontWeight="Bold" FontSize="12" VerticalAlignment="Center"/>
        </Border>
       </StackPanel>
      </StackPanel>
@@ -478,6 +478,10 @@
          <DockPanel>
           <Button DockPanel.Dock="Right" Tag="AntiCheat" Content="恢復選取列預設" Click="ResetFeaturedDefault_Click"/>
           <StackPanel><TextBlock Text="Build 42 反作弊設定" FontSize="20" FontWeight="SemiBold"/>
+           <CheckBox x:Name="LuaChecksumCheck" Content="啟用 Lua 校驗（DoLuaChecksum）"
+            IsChecked="True" Click="LuaChecksumCheck_Click" Margin="0,8,0,3"/>
+           <TextBlock Text="預設啟用。關閉後，伺服器將不再透過這項校驗檢查用戶端 Lua 是否一致。"
+            TextWrapping="Wrap" Foreground="#AFC0C8"/>
            <TextBlock x:Name="AntiCheatDetailsSummaryText" Text="尚未讀取設定檔" Foreground="#AFC0C8" Margin="0,5,0,0"/>
           </StackPanel>
          </DockPanel>
@@ -702,7 +706,7 @@
               ToolTip="分號分隔；自訂地圖通常需放在 Muldraugh, KY 前面"/>
             </Grid>
             <TextBlock Grid.Row="3" Margin="0,6,0,0" Foreground="#AFC0C8" TextWrapping="Wrap"
-             Text="只有找到 spawnpoints.lua 的地圖才能加入角色建立重生選單；勾選後於明確儲存時寫入帶有管理器標記的 _spawnregions.lua 區塊。其他既有內容會保留。客戶端白名單判定僅供審核，DoLuaChecksum 維持 true。"/>
+             Text="只有找到 spawnpoints.lua 的地圖才能加入角色建立重生選單；勾選後於明確儲存時寫入帶有管理器標記的 _spawnregions.lua 區塊。其他既有內容會保留。"/>
            </Grid>
           </TabItem>
          </TabControl>

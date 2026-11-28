@@ -169,7 +169,9 @@ Steam 查詢採節流與隨機間隔。遇到 HTTP 429 時依 `Retry-After` 或�
 
 PZ Dedicated Server 沒有一個可由管理器安全寫入、又能完整封鎖全部純客戶端修改的獨立「MOD 白名單」欄位。
 
-「純客戶端候選」只表示本機掃描未發現 server/shared Lua、地圖或遊戲資料；這是審核提示，不會虛構伺服器設定。無法判定或包含素材時會保守標示「需人工確認」，Lua 校驗維持啟用。
+「純客戶端候選」只表示本機掃描未發現 server/shared Lua、地圖或遊戲資料；這是審核提示，無法判定時會標示「需人工確認」。
+
+「伺服器設定 → 進階設定 → 反作弊」提供「啟用 Lua 校驗（DoLuaChecksum）」，預設啟用。若要在 Dedicated Server 使用 Better Generator Info，可取消勾選後儲存全部設定。關閉後，伺服器會停止這項用戶端 Lua 一致性檢查。
 
 ### 寫入 INI
 

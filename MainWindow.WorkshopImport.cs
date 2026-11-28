@@ -188,7 +188,7 @@ public partial class MainWindow
             resolvedWorkshopIdentity = ManagedWorkshopItems();
         }
         var safe = enableSafeMods
-            ? WorkshopImportService.SelectSafeModIds(resolvedModEntries, added)
+            ? WorkshopImportService.SelectSafeModIds(resolvedModEntries, added, LuaChecksumCheck.IsChecked != false)
             : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in resolvedModEntries.Where(entry => entry.CanEnable && safe.Contains(entry.ModId)))
             entry.Enabled = true;

@@ -816,6 +816,7 @@ public partial class MainWindow : Window
         ApplyUiFont(SelectedUiFont());
         ApplyUiLanguage(SelectedUiLanguage());
         PvpCheck.IsChecked = settings.Pvp; SafetyCheck.IsChecked = settings.SafetySystem;
+        LuaChecksumCheck.IsChecked = settings.DoLuaChecksum;
         SleepAllowedCheck.IsChecked = settings.SleepAllowed; SleepNeededCheck.IsChecked = settings.SleepNeeded;
         VoiceCheck.IsChecked = settings.VoiceEnable; SafehouseCheck.IsChecked = settings.PlayerSafehouse;
         PingLimitBox.Text = settings.PingLimit.ToString(); SaveMinutesBox.Text = settings.SaveEveryMinutes.ToString();
@@ -959,6 +960,7 @@ public partial class MainWindow : Window
             DefaultPort = port, UDPPort = udp, MaxPlayers = players, MemoryGb = memory,
             Public = PublicCheck.IsChecked == true, PauseEmpty = PauseCheck.IsChecked == true,
             Open = OpenCheck.IsChecked == true, Pvp = PvpCheck.IsChecked == true,
+            DoLuaChecksum = LuaChecksumCheck.IsChecked != false,
             SafetySystem = SafetyCheck.IsChecked == true, SleepAllowed = SleepAllowedCheck.IsChecked == true,
             SleepNeeded = SleepNeededCheck.IsChecked == true, VoiceEnable = VoiceCheck.IsChecked == true,
             PlayerSafehouse = SafehouseCheck.IsChecked == true, WelcomeMessage = WelcomeBox.Text,
@@ -1332,7 +1334,7 @@ public partial class MainWindow : Window
                 ["PublicName"] = Clean(settings.PublicName), ["PublicDescription"] = Clean(settings.Description),
                 ["Password"] = Clean(settings.Password), ["PauseEmpty"] = Bool(settings.PauseEmpty),
                 ["Open"] = Bool(settings.Open), ["AutoCreateUserInWhiteList"] = Bool(settings.Open),
-                ["DoLuaChecksum"] = "true", ["SteamVAC"] = "true", ["PVP"] = Bool(settings.Pvp),
+                ["DoLuaChecksum"] = Bool(settings.DoLuaChecksum), ["SteamVAC"] = "true", ["PVP"] = Bool(settings.Pvp),
                 ["SafetySystem"] = Bool(settings.SafetySystem), ["SleepAllowed"] = Bool(settings.SleepAllowed),
                 ["SleepNeeded"] = Bool(settings.SleepNeeded), ["VoiceEnable"] = Bool(settings.VoiceEnable),
                 ["PlayerSafehouse"] = Bool(settings.PlayerSafehouse), ["PingLimit"] = settings.PingLimit.ToString(),
@@ -2518,6 +2520,7 @@ SandboxVars = {
             ["Open"] = Bool(value.Open),
             ["PVP"] = Bool(value.Pvp),
             ["SafetySystem"] = Bool(value.SafetySystem),
+            ["DoLuaChecksum"] = Bool(value.DoLuaChecksum),
             ["SleepAllowed"] = Bool(value.SleepAllowed),
             ["SleepNeeded"] = Bool(value.SleepNeeded),
             ["VoiceEnable"] = Bool(value.VoiceEnable),
@@ -3501,8 +3504,8 @@ SandboxVars = {
                 entry.Status = "已從本機反查 Workshop ID；待儲存";
             else if (entry.HasOrderingCycle)
                 entry.Status = "偵測到循環依賴／排序規則；保留原相對順序";
-            else if (entry.ModId.Equals("BetterGeneratorInfo", StringComparison.OrdinalIgnoreCase))
-                entry.Status = "作者要求 DoLuaChecksum=false；不建議啟用";
+            else if (entry.RequiresDisabledLuaChecksum && LuaChecksumCheck.IsChecked != false)
+                entry.Status = LocalizationService.Translate("需要先關閉 Lua 校驗（DoLuaChecksum）");
             else if (missingOrderTargets.Count > 0)
                 entry.Status = "作者排序目標未安裝（非硬依賴）：" +
                     string.Join(", ", missingOrderTargets);
@@ -3586,6 +3589,12 @@ SandboxVars = {
             entry.LastRuntimeErrorSummary = issue?.LastSummary ??
                 LocalizationService.Translate("尚無已歸因錯誤");
         }
+    }
+
+    private void LuaChecksumCheck_Click(object sender, RoutedEventArgs e)
+    {
+        UpdateModEntryDiagnostics();
+        RefreshModGrid();
     }
 
     private void ModEnabledCheck_Click(object sender, RoutedEventArgs e)
@@ -3954,12 +3963,11 @@ SandboxVars = {
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
         }
-        if (enabledIds.Contains("BetterGeneratorInfo"))
+        if (LuaChecksumCheck.IsChecked != false && enabled.Any(entry => entry.RequiresDisabledLuaChecksum))
         {
             if (showErrorMessage) MessageBox.Show(
-                "Better Generator Info 的作者要求 Dedicated Server 關閉 DoLuaChecksum，" +
-                "但本管理器維持 Lua 校驗以避免客戶端腳本不一致。\n\n請停用此 Mod，或改由原始設定檔自行承擔風險。",
-                "Lua 校驗衝突", MessageBoxButton.OK, MessageBoxImage.Warning);
+                LocalizationService.Translate("Better Generator Info 需要關閉 Lua 校驗。請到「伺服器設定 → 進階設定 → 反作弊」取消勾選「啟用 Lua 校驗」，再儲存全部設定。若要維持校驗，請停用該模組。"),
+                LocalizationService.Translate("Lua 校驗衝突"), MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
         }
         var mods = string.Join(';', enabled.Select(entry => entry.ModId));
@@ -4543,7 +4551,9 @@ SandboxVars = {
 
     private void SaveRaw_Click(object sender, RoutedEventArgs e) => RunExplicitConfigWrite(SaveRawCore);
 
-    private void SaveRawCore()
+    private void SaveRawCore() => SaveRawConfiguration(true);
+
+    private void SaveRawConfiguration(bool showSuccessMessage)
     {
         if (serverProcess is { HasExited: false })
         {
@@ -4588,9 +4598,16 @@ SandboxVars = {
                 VerifyWrittenText(sandboxPath, RawSandboxBox.Text);
             }
             CaptureConfigState();
+            if (!string.IsNullOrWhiteSpace(RawIniBox.Text))
+            {
+                settings.DoLuaChecksum = IniBool(RawIniBox.Text, "DoLuaChecksum", true);
+                LuaChecksumCheck.IsChecked = settings.DoLuaChecksum;
+                UpdateModEntryDiagnostics();
+                RefreshModGrid();
+            }
             SetConfigDirty(false);
             Log("已儲存原始 INI 與 SandboxVars.lua。");
-            MessageBox.Show("原始設定檔已儲存。");
+            if (showSuccessMessage) MessageBox.Show("原始設定檔已儲存。");
         }
         catch (Exception ex)
         {
@@ -4736,6 +4753,7 @@ SandboxVars = {
         settings.PauseEmpty = IniBool(RawIniBox.Text, "PauseEmpty", defaults.PauseEmpty);
         settings.Pvp = IniBool(RawIniBox.Text, "PVP", defaults.Pvp);
         settings.SafetySystem = IniBool(RawIniBox.Text, "SafetySystem", defaults.SafetySystem);
+        settings.DoLuaChecksum = IniBool(RawIniBox.Text, "DoLuaChecksum", defaults.DoLuaChecksum);
         settings.SleepAllowed = IniBool(RawIniBox.Text, "SleepAllowed", defaults.SleepAllowed);
         settings.SleepNeeded = IniBool(RawIniBox.Text, "SleepNeeded", defaults.SleepNeeded);
         settings.VoiceEnable = IniBool(RawIniBox.Text, "VoiceEnable", defaults.VoiceEnable);

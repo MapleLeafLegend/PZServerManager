@@ -163,7 +163,8 @@ public static class WorkshopImportService
         }
     }
 
-    public static HashSet<string> SelectSafeModIds(IEnumerable<ModEntry> entries, IEnumerable<string> importedIds)
+    public static HashSet<string> SelectSafeModIds(IEnumerable<ModEntry> entries,
+        IEnumerable<string> importedIds, bool luaChecksumEnabled = true)
     {
         var imported = importedIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var resolved = entries.ToList();
@@ -176,7 +177,7 @@ public static class WorkshopImportService
             .Select(group => group.Single())
             .Where(entry => !entry.Enabled && entry.CanEnable && !entry.HasHealthIssue &&
                 !string.IsNullOrWhiteSpace(entry.SourceFile) && entry.SelectionPolicy == "可獨立選擇" &&
-                !entry.ModId.Equals("BetterGeneratorInfo", StringComparison.OrdinalIgnoreCase))
+                (!luaChecksumEnabled || !entry.RequiresDisabledLuaChecksum))
             .ToList();
         var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool changed;

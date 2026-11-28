@@ -4,6 +4,8 @@ public sealed class ModEntry
 {
     public bool Enabled { get; set; }
     public bool CanEnable => !string.IsNullOrWhiteSpace(ModId) && !DuplicateSource;
+    public bool RequiresDisabledLuaChecksum =>
+        ModId.Equals("BetterGeneratorInfo", StringComparison.OrdinalIgnoreCase);
     public bool HasWorkshopId => ulong.TryParse(WorkshopId, out _);
     public bool IsLocalOnly { get; set; }
     public bool InferredWorkshopLink { get; set; }

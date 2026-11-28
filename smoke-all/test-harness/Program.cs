@@ -948,7 +948,11 @@ internal static partial class Program
                 "Automatic restart was incorrectly marked as interactive.");
             Text("RestartHoursBox", validRestartHours);
 
-            if (offscreenLayout) VerifyWorkshopImportUiFlow();
+            if (offscreenLayout)
+            {
+                VerifyWorkshopImportUiFlow();
+                VerifyLuaChecksumFlow();
+            }
 
             window.Close();
             application.Shutdown();
@@ -1036,6 +1040,58 @@ internal static partial class Program
             entries.Any(entry => entry.ModId == "BulkExtension" && !entry.Enabled),
             "Batch changes were not preserved after reading the configuration from disk.");
         Console.WriteLine("WORKSHOP_IMPORT_UI_FLOW_OK");
+    }
+
+    private static void VerifyLuaChecksumFlow()
+    {
+        Assert(new ServerSettings().DoLuaChecksum, "Lua checksum must default to enabled.");
+        var settings = (ServerSettings)Field("settings").GetValue(window)!;
+        var modDirectory = Path.Combine(settings.InstallDirectory, "steamapps", "workshop", "content",
+            "108600", "80005", "mods", "BetterGeneratorInfo", "42");
+        Directory.CreateDirectory(modDirectory);
+        File.WriteAllText(Path.Combine(modDirectory, "mod.info"), "id=BetterGeneratorInfo\nname=Better Generator Info\n");
+        var managed = (List<string>)Field("managedWorkshopIds").GetValue(window)!;
+        managed.Add("80005");
+        Invoke("FindInstalledModEntries", managed.ToArray(), false);
+        var mods = (List<ModEntry>)Field("resolvedModEntries").GetValue(window)!;
+        mods.Single(entry => entry.ModId == "BetterGeneratorInfo").Enabled = true;
+        Checked("LuaChecksumCheck", true);
+        Assert(!(bool)Invoke("ApplyResolvedMods", false, false)!,
+            "Better Generator Info should still report a conflict while the checksum is on.");
+        Checked("LuaChecksumCheck", false);
+        Assert((bool)Invoke("UiToSettings", false)!, "Disabling the checksum did not allow applying the mod.");
+        Field("explicitConfigWriteAuthorized").SetValue(window, true);
+        try { Invoke("WriteServerConfig"); }
+        finally { Field("explicitConfigWriteAuthorized").SetValue(window, false); }
+        var iniPath = Path.Combine(settings.DataDirectory, "Server", settings.ServerName + ".ini");
+        var ini = File.ReadAllText(iniPath);
+        Assert((bool)Field("lastConfigWriteSucceeded").GetValue(window)! &&
+            ini.Contains("DoLuaChecksum=false") && ini.Contains("SteamVAC=true"),
+            "Full settings save did not persist the checksum independently of Steam VAC.");
+        Assert((bool)Invoke("TryLoadExistingConfig", true)! &&
+            ((CheckBox)Control("LuaChecksumCheck")).IsChecked == false &&
+            (bool)Invoke("ApplyResolvedMods", false, false)!,
+            "Reloading did not preserve the saved checksum and enabled mod.");
+
+        var raw = (TextBox)Control("RawIniBox");
+        raw.Text = raw.Text.Replace("DoLuaChecksum=false", "DoLuaChecksum=true", StringComparison.Ordinal);
+        Field("explicitConfigWriteAuthorized").SetValue(window, true);
+        try { Invoke("SaveRawConfiguration", false); }
+        finally { Field("explicitConfigWriteAuthorized").SetValue(window, false); }
+        Assert(File.ReadAllText(iniPath).Contains("DoLuaChecksum=true") &&
+            ((CheckBox)Control("LuaChecksumCheck")).IsChecked == true &&
+            !(bool)Invoke("ApplyResolvedMods", false, false)!,
+            "Saving the raw INI did not synchronize the checkbox and mod conflict.");
+
+        raw.Text = raw.Text.Replace("DoLuaChecksum=true", "DoLuaChecksum=false", StringComparison.Ordinal);
+        Field("explicitConfigWriteAuthorized").SetValue(window, true);
+        try { Invoke("SaveRawConfiguration", false); }
+        finally { Field("explicitConfigWriteAuthorized").SetValue(window, false); }
+        Assert(File.ReadAllText(iniPath).Contains("DoLuaChecksum=false") &&
+            ((CheckBox)Control("LuaChecksumCheck")).IsChecked == false &&
+            (bool)Invoke("UiToSettings", false)!,
+            "Raw false edit did not survive into the normal GUI save workflow.");
+        Console.WriteLine("LUA_CHECKSUM_SAVE_RELOAD_OK");
     }
 
     private static void UpdateHarnessLayout()

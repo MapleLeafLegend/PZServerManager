@@ -30,6 +30,7 @@ public sealed class ServerSettings
     public bool Open { get; set; } = true;
     public bool Pvp { get; set; } = true;
     public bool SafetySystem { get; set; } = true;
+    public bool DoLuaChecksum { get; set; } = true;
     public bool SleepAllowed { get; set; }
     public bool SleepNeeded { get; set; }
     public bool VoiceEnable { get; set; } = true;

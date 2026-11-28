@@ -1,6 +1,6 @@
 # PZ Build 42 伺服器管理器
 
-目前版本：**v2.1.0**
+目前版本：**v2.1.1**
 
 專為 Project Zomboid Build 42 Stable Dedicated Server 設計的 Windows 圖形化管理工具，提供安裝導引、設定檔管理、MOD 管理、定時重啟、備份、存檔關服與診斷功能。
 
