@@ -9,10 +9,11 @@ using System.Windows.Threading;
 using System.Diagnostics;
 using PZServerManager;
 
-internal static class Program
+internal static partial class Program
 {
     private static readonly BindingFlags Flags =
         BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+    private static readonly bool offscreenLayout = Environment.GetEnvironmentVariable("PZ_BACKGROUND_SMOKE") == "1";
     private static MainWindow window = null!;
     private static Type windowType = null!;
     private static App application = null!;
@@ -20,6 +21,8 @@ internal static class Program
     [STAThread]
     private static int Main()
     {
+        if (Environment.GetEnvironmentVariable("PZ_WORKSHOP_IMPORT_SMOKE") == "1")
+            return RunWorkshopImportSmoke();
         if (Environment.GetEnvironmentVariable("PZ_MOD_HEALTH_SMOKE") == "1")
             return RunModHealthSmoke();
         if (Environment.GetEnvironmentVariable("PZ_SERVER_UPDATE_SMOKE") == "1")
@@ -445,23 +448,26 @@ internal static class Program
             window.Left = -20000;
             window.Top = -20000;
             window.Opacity = 0;
-            window.Show();
+            if (!offscreenLayout) window.Show();
             ((System.Windows.FrameworkElement)Control("MainTabs")).Visibility =
                 System.Windows.Visibility.Visible;
             SelectContainingTabs((System.Windows.DependencyObject)Control("AutoWorkshopUpdateCheck"));
-            window.UpdateLayout();
+            UpdateHarnessLayout();
             var workshopAutomationControl =
                 (System.Windows.FrameworkElement)Control("AutoWorkshopUpdateCheck");
+            var layoutRoot = offscreenLayout ? (FrameworkElement)window.Content : window;
             var workshopAutomationPosition =
-                workshopAutomationControl.TransformToAncestor(window)
+                workshopAutomationControl.TransformToAncestor(layoutRoot)
                     .Transform(new System.Windows.Point(0, 0));
             Assert(workshopAutomationControl.ActualWidth > 0 &&
                 workshopAutomationPosition.Y >= 0 &&
                 workshopAutomationPosition.Y + workshopAutomationControl.ActualHeight <=
-                    window.ActualHeight,
+                    layoutRoot.ActualHeight,
                 "Workshop automation controls are outside the default visible window.");
             Assert(((FrameworkElement)Control("CliHealthBanner")).Visibility == Visibility.Collapsed,
                 "CLI health banner must be hidden before a failure is detected.");
+            if (offscreenLayout)
+                SelectContainingTabs((DependencyObject)Control("EnvironmentCheckGrid"));
             var environmentRows = ((DataGrid)Control("EnvironmentCheckGrid")).ItemsSource as
                 System.Collections.IEnumerable;
             Assert(environmentRows != null && environmentRows.Cast<object>().Count() >= 10,
@@ -553,7 +559,7 @@ internal static class Program
             SelectContainingTabs((System.Windows.DependencyObject)Control("SettingsGrid"));
             window.Width = 1500;
             window.Height = 900;
-            window.UpdateLayout();
+            UpdateHarnessLayout();
             var settingsHeader = FindVisualChild<DataGridColumnHeader>(
                 (System.Windows.DependencyObject)Control("SettingsGrid"));
             Assert(settingsHeader != null, "Settings table did not render a column header.");
@@ -597,19 +603,19 @@ internal static class Program
                 Assert(ContainingTabHeader(featuredGrid) == page.Header,
                     $"{page.Grid} was not moved to its own {page.Header} page.");
                 SelectContainingTabs(featuredGrid);
-                window.UpdateLayout();
+                UpdateHarnessLayout();
                 Assert(featuredGrid.ActualHeight >= 150,
                     $"{page.Grid} collapsed at 1517x745: {featuredGrid.ActualHeight}.");
             }
             SelectContainingTabs((System.Windows.DependencyObject)Control("ResolvedModsGrid"));
-            window.UpdateLayout();
+            UpdateHarnessLayout();
             Assert(ContainingTabHeader((System.Windows.DependencyObject)Control("ResolvedModsGrid")) == "伺服器模組",
                 "Enabled MOD list was not split into its own page.");
             var resolvedGridHeight = ((DataGrid)Control("ResolvedModsGrid")).ActualHeight;
             Assert(resolvedGridHeight >= 300,
                 $"Resolved MOD table collapsed during WPF layout: {resolvedGridHeight}.");
             SelectContainingTabs((System.Windows.DependencyObject)Control("MapCandidatesGrid"));
-            window.UpdateLayout();
+            UpdateHarnessLayout();
             Assert(ContainingTabHeader((System.Windows.DependencyObject)Control("MapCandidatesGrid")) == "地圖／重生點",
                 "Map and spawn-point settings were not split into their own page.");
             var mapGridHeight = ((DataGrid)Control("MapCandidatesGrid")).ActualHeight;
@@ -661,7 +667,7 @@ internal static class Program
             using (var rateLimitClient = new System.Net.Http.HttpClient(rateLimitHandler))
             {
                 var fetchTask = (Task)Invoke("FetchWorkshopPageWithRetryAsync",
-                    rateLimitClient, "100", true)!;
+                    rateLimitClient, "100", true, CancellationToken.None)!;
                 fetchTask.GetAwaiter().GetResult();
                 var fetchResult = fetchTask.GetType().GetProperty("Result")!.GetValue(fetchTask)!;
                 var blocked = (bool)fetchResult.GetType().GetField("Item2")!.GetValue(fetchResult)!;
@@ -828,7 +834,7 @@ internal static class Program
 
             SelectContainingTabs((System.Windows.DependencyObject)Control("ResolvedModsGrid"));
             ((DataGrid)Control("ResolvedModsGrid")).SelectedItem = inferredEntry;
-            window.UpdateLayout();
+            UpdateHarnessLayout();
             Assert(((TextBlock)Control("SelectedWorkshopIdText")).Text == "400" &&
                 ((TextBlock)Control("SelectedModIdText")).Text == "UnlinkedMod",
                 "The selected-item details did not show both Workshop ID and Mod ID.");
@@ -840,7 +846,7 @@ internal static class Program
                 "Refreshing an enabled state discarded the selected MOD and its details.");
             inferredEntry.GetType().GetProperty("Enabled")!.SetValue(inferredEntry, true);
             Invoke("ApplyUiLanguage", "en-US");
-            window.UpdateLayout();
+            UpdateHarnessLayout();
             Assert(((TextBlock)Control("SelectedWorkshopIdText")).Text == "400" &&
                 ((TextBlock)Control("SelectedModIdText")).Text == "UnlinkedMod",
                 "Language switching erased dynamic selected-item bindings.");
@@ -887,7 +893,7 @@ internal static class Program
                 ?? throw new MissingFieldException("CreatorText")).GetValue(about)!;
             var disclaimer = (TextBlock)(aboutType.GetField("DisclaimerText", Flags)
                 ?? throw new MissingFieldException("DisclaimerText")).GetValue(about)!;
-            Assert(aboutVersion.Text == "版本 v2.0.0",
+            Assert(aboutVersion.Text == $"版本 v{GitHubUpdateService.CurrentVersion.ToString(3)}",
                 $"About version is incorrect: {aboutVersion.Text}");
             Assert(creator.Text == "MapleLeaf", "About creator is incorrect.");
             var disclaimerText = new System.Windows.Documents.TextRange(
@@ -904,14 +910,14 @@ internal static class Program
             {
                 ShowInTaskbar = false, ShowActivated = false, Left = -20000, Top = -20000, Opacity = 0
             };
-            updateAbout.Show();
+            if (!offscreenLayout) updateAbout.Show();
             var updateStatus = (TextBlock)(aboutType.GetField("UpdateStatusText", Flags)
                 ?? throw new MissingFieldException("UpdateStatusText")).GetValue(updateAbout)!;
             var updateButton = (Button)(aboutType.GetField("DownloadUpdateButton", Flags)
                 ?? throw new MissingFieldException("DownloadUpdateButton")).GetValue(updateAbout)!;
             var updateDot = (System.Windows.Shapes.Ellipse)(aboutType.GetField("UpdateStatusDot", Flags)
                 ?? throw new MissingFieldException("UpdateStatusDot")).GetValue(updateAbout)!;
-            Assert(PumpUntil(() => updateButton.Visibility == Visibility.Visible, 2000) &&
+            if (!offscreenLayout) Assert(PumpUntil(() => updateButton.Visibility == Visibility.Visible, 2000) &&
                 updateStatus.Text.Contains("v9.9.9", StringComparison.Ordinal) &&
                 updateDot.Fill is SolidColorBrush updateBrush && updateBrush.Color == Color.FromRgb(217, 105, 95),
                 "A newer GitHub release did not produce the red status dot, version prompt, and download button.");
@@ -919,7 +925,7 @@ internal static class Program
             Assert(window.Icon != null, "Main window icon was not loaded.");
 
             var manualLogOffset = ((TextBox)Control("ConsoleBox")).Text.Length;
-            ((Task)Invoke("StartServerAsync", true)!).GetAwaiter().GetResult();
+            ((Task)Invoke("StartServerAsync", true, true)!).GetAwaiter().GetResult();
             Assert(PumpUntil(() => Field("serverProcess").GetValue(window) == null, 5000),
                 "Manual start did not finish without a blocking dialog.");
             Invoke("FlushPendingLogs");
@@ -930,7 +936,7 @@ internal static class Program
             var validRestartHours = ((TextBox)Control("RestartHoursBox")).Text;
             Text("RestartHoursBox", "此值故意無效以確認自動啟動不重讀 GUI");
             var automaticLogOffset = ((TextBox)Control("ConsoleBox")).Text.Length;
-            ((Task)Invoke("StartServerAsync", false)!).GetAwaiter().GetResult();
+            ((Task)Invoke("StartServerAsync", false, true)!).GetAwaiter().GetResult();
             Assert(PumpUntil(() => Field("serverProcess").GetValue(window) == null, 5000),
                 "Automatic restart path did not finish without a blocking dialog.");
             Invoke("FlushPendingLogs");
@@ -941,6 +947,8 @@ internal static class Program
             Assert(!(bool)Field("currentStartInteractive").GetValue(window)!,
                 "Automatic restart was incorrectly marked as interactive.");
             Text("RestartHoursBox", validRestartHours);
+
+            if (offscreenLayout) VerifyWorkshopImportUiFlow();
 
             window.Close();
             application.Shutdown();
@@ -954,6 +962,94 @@ internal static class Program
             try { application?.Shutdown(); } catch { }
             return 1;
         }
+    }
+
+    private static void VerifyWorkshopImportUiFlow()
+    {
+        var preview = new WorkshopImportDialog(new List<WorkshopImportRow>
+        {
+            new("80001", "Core", true), new("80002", "Extension", true), new("80003", "Unavailable", false)
+        });
+        var search = (TextBox)preview.FindName("SearchBox");
+        var options = (ListBox)preview.FindName("ItemsList");
+        Assert(preview.SelectedIds.SequenceEqual(new[] { "80001", "80002" }), "Preview selected a blocked item.");
+        search.Text = "Extension";
+        Assert(options.Items.Count == 1 && preview.SelectedIds.Count == 2, "Preview lost hidden selections.");
+        options.UnselectAll();
+        search.Clear();
+        Assert(preview.SelectedIds.SequenceEqual(new[] { "80001" }), "Filtered deselection did not persist.");
+        preview.Close();
+
+        var install = ((TextBox)Control("InstallPathBox")).Text;
+        foreach (var (id, mod, requires) in new[]
+                 {
+                     ("80001", "BulkCore", ""), ("80002", "BulkPatch", "BulkCore"),
+                     ("80003", "BulkExtension", "BulkPatch"), ("80004", "", "")
+                 })
+        {
+            var folder = Path.Combine(install, "steamapps", "workshop", "content", "108600", id, "mods", mod, "42");
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "mod.info"), $"id={mod}\nname={mod}\nrequire={requires}\n");
+        }
+        var identity = (string)Invoke("CurrentConfigIdentity")!;
+        var previousContext = SynchronizationContext.Current;
+        Task task;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(window.Dispatcher));
+        try
+        {
+            task = (Task)Invoke("ImportSelectedWorkshopAsync", new[] { "80002", "80001", "80003", "80004" },
+                identity, true, CancellationToken.None)!;
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previousContext); }
+        Assert(PumpUntil(() => task.IsCompleted, 6000), "Installed items did not finish importing.");
+        task.GetAwaiter().GetResult();
+        var entries = (List<ModEntry>)Field("resolvedModEntries").GetValue(window)!;
+        Assert(!entries.Any(entry => entry.WorkshopId == "80004") &&
+            ((TextBox)Control("WorkshopBox")).Text == "80004", "Unresolved item did not remain available for retry.");
+        var imported = entries.Where(entry => entry.ModId.StartsWith("Bulk", StringComparison.Ordinal)).ToList();
+        Assert(imported.Select(entry => entry.ModId).SequenceEqual(new[] { "BulkCore", "BulkPatch", "BulkExtension" }) &&
+            imported.All(entry => entry.Enabled), "Import did not stage resolved mods and dependency order.");
+        var grid = (DataGrid)Control("ResolvedModsGrid");
+        Assert(grid.SelectionMode == DataGridSelectionMode.Extended, "MOD grid does not support multi-selection.");
+        grid.SelectedItems.Clear();
+        grid.SelectedItems.Add(imported[0]);
+        grid.SelectedItems.Add(imported[1]);
+        Invoke("RefreshModGrid");
+        var selection = (List<ModEntry>)Invoke("GetSelectedMods")!;
+        Assert(selection.Count == 2, "MOD refresh discarded multiple selections.");
+        var plan = Invoke("PlanModChanges", selection, true)!;
+        var dependents = (List<string>)plan.GetType().GetProperty("Dependents")!.GetValue(plan)!;
+        Assert(dependents.SequenceEqual(new[] { "BulkExtension" }), "Batch removal did not preview the cascade.");
+        Invoke("ApplyModRemoval", plan, new HashSet<string> { "80001", "80002" });
+        Assert(!entries.Any(entry => entry.WorkshopId is "80001" or "80002") &&
+            entries.Any(entry => entry.ModId == "BulkExtension" && !entry.Enabled) &&
+            Directory.Exists(Path.Combine(install, "steamapps", "workshop", "content", "108600", "80001")),
+            "Batch removal left a selected source or removed downloaded files.");
+        Assert((bool)Invoke("UiToSettings", false)!, "Batch removal could not be saved.");
+        Field("explicitConfigWriteAuthorized").SetValue(window, true);
+        try { Invoke("WriteServerConfig"); }
+        finally { Field("explicitConfigWriteAuthorized").SetValue(window, false); }
+        Assert((bool)Field("lastConfigWriteSucceeded").GetValue(window)! &&
+            (bool)Invoke("TryLoadExistingConfig", true)!, "Batch change did not write and reload.");
+        var managed = (List<string>)Field("managedWorkshopIds").GetValue(window)!;
+        Assert(managed.Contains("80003") && !managed.Any(id => id is "80001" or "80002" or "80004") &&
+            entries.Any(entry => entry.ModId == "BulkExtension" && !entry.Enabled),
+            "Batch changes were not preserved after reading the configuration from disk.");
+        Console.WriteLine("WORKSHOP_IMPORT_UI_FLOW_OK");
+    }
+
+    private static void UpdateHarnessLayout()
+    {
+        if (offscreenLayout)
+        {
+            var size = new Size(window.Width, window.Height);
+            var root = (FrameworkElement)window.Content;
+            root.Measure(size);
+            root.Arrange(new Rect(size));
+            root.UpdateLayout();
+            return;
+        }
+        window.UpdateLayout();
     }
 
     private static int RunModHealthSmoke()

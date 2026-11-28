@@ -11,7 +11,10 @@ public sealed record WorkshopHealthResult(
     string Title,
     long TimeUpdated,
     string Availability,
-    bool HasProblem);
+    bool HasProblem)
+{
+    public int ConsumerAppId { get; init; }
+}
 
 public static class WorkshopHealthService
 {
@@ -67,7 +70,9 @@ public static class WorkshopHealthService
                 ? titleElement.GetString() ?? "" : "";
             var updated = item.TryGetProperty("time_updated", out var timeElement) &&
                           timeElement.TryGetInt64(out var parsedTime) ? parsedTime : 0;
-            result.Add(Create(id, code, title, updated));
+            var appId = item.TryGetProperty("consumer_app_id", out var appElement) &&
+                        appElement.TryGetInt32(out var parsedApp) ? parsedApp : 0;
+            result.Add(Create(id, code, title, updated) with { ConsumerAppId = appId });
         }
         return result;
     }

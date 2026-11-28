@@ -271,6 +271,12 @@ public partial class MainWindow : Window
         AddHandler(ComboBox.SelectionChangedEvent, new SelectionChangedEventHandler(ConfigControlChanged));
         Closing += async (_, e) =>
         {
+            if (workshopImportCancellation != null)
+            {
+                e.Cancel = true;
+                workshopImportCancellation.Cancel();
+                return;
+            }
             modRuntimeIssueStore.Save();
             if (serverUpdateOperationRunning)
             {
@@ -1233,7 +1239,7 @@ public partial class MainWindow : Window
     private async Task<int> RunProcessAsync(string file, string args, string workingDirectory,
         Action<string, bool>? liveOutput = null,
         CancellationToken cancellationToken = default,
-        TimeSpan? timeout = null)
+        TimeSpan? timeout = null, IReadOnlyList<string>? argumentList = null)
     {
         using var p = new Process {
             StartInfo = new ProcessStartInfo(file, args) {
@@ -1242,6 +1248,8 @@ public partial class MainWindow : Window
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
             }
         };
+        if (argumentList != null)
+            foreach (var argument in argumentList) p.StartInfo.ArgumentList.Add(argument);
         p.OutputDataReceived += (_, a) => {
             if (a.Data == null) return;
             Log(a.Data);
@@ -2301,6 +2309,11 @@ SandboxVars = {
 
     private void SaveConfigurationAndVerify()
     {
+        if (!CanChangeWorkshopSelection())
+        {
+            SetWorkshopImportStatus("請等待工作坊作業完成再儲存設定。");
+            return;
+        }
         if (!CommitAndValidateFeaturedSettings(out var featuredChanges)) return;
         if (!UiToSettings()) return;
         if (!EnsureModIdsResolved()) return;
@@ -2570,156 +2583,68 @@ SandboxVars = {
 
     private async void ResolveMods_Click(object sender, RoutedEventArgs e)
     {
-        await ResolveModsAsync(true);
-    }
-
-    private async Task ResolveModsAsync(bool fullScan)
-    {
-        if (!TryPrepareModResolver()) return;
-        var pendingIds = fullScan ? new List<string>() : ParseWorkshopIds(WorkshopBox.Text);
-        if (pendingIds == null) return;
-        if (!fullScan && pendingIds.Count == 0)
-        {
-            MessageBox.Show("請先在新增欄位輸入 Workshop ID。既有項目可用「重新檢查全部」或「重新掃描已加入」更新。",
-                "尚未輸入 Workshop ID", MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
-        }
-        var originalManagedIds = managedWorkshopIds.ToList();
-        var roots = originalManagedIds.Concat(pendingIds)
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        if (roots.Count == 0)
-        {
-            if (!string.IsNullOrWhiteSpace(ModsBox.Text))
-            {
-                FindInstalledModEntries(Array.Empty<string>(), false);
-                SortModEntriesByDependencies();
-                ResolvedModsText.Text = "已依現有 Mods 反查本機來源；尚未修改 INI。";
-                return;
-            }
-            resolvedModEntries.Clear();
-            workshopDependencyEntries.Clear();
-            resolvedMapEntries.Clear();
-            WorkshopDependencyGrid.ItemsSource = null;
-            MapCandidatesGrid.ItemsSource = null;
-            RefreshModGrid();
-            settings.Mods = "";
-            ModsBox.Text = "";
-            ResolvedModsText.Text = "未設定 Workshop 項目";
-            return;
-        }
-
-        ResolveModsButton.IsEnabled = false;
-        ResolveNewModsButton.IsEnabled = false;
+        if (workshopImportCancellation != null || !CheckModHealthButton.IsEnabled ||
+            !TryPrepareModResolver()) return;
+        var ids = managedWorkshopIds.ToList();
+        using var cancellation = new CancellationTokenSource();
+        workshopImportCancellation = cancellation;
+        var token = cancellation.Token;
+        WorkshopImportActions.IsEnabled = false;
         ModResolveProgress.Visibility = Visibility.Visible;
+        CancelWorkshopImportButton.Visibility = Visibility.Visible;
         try
         {
-            workshopTitles.Clear();
-            workshopRequirements.Clear();
-            HydrateWorkshopGraphFromCache(roots);
-            var checkRoots = fullScan
-                ? roots
-                : pendingIds.Where(id => !workshopMetadataCache.Items.ContainsKey(id)).ToList();
-            if (!fullScan && checkRoots.Count == 0)
-                ResolvedModsText.Text = "本次輸入沒有尚未檢查的 Workshop；正在重新掃描本機內容…";
-            var refreshedIds = checkRoots.Count > 0
-                ? await DiscoverWorkshopDependenciesAsync(checkRoots, fullScan)
-                : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var id in refreshedIds)
+            var identity = CurrentConfigIdentity();
+            var install = settings.InstallDirectory;
+            var steamCmd = settings.SteamCmdPath;
+            HydrateWorkshopGraphFromCache(ids);
+            var refreshed = await DiscoverWorkshopDependenciesAsync(ids, token);
+            foreach (var id in refreshed)
             {
                 if (!workshopMetadataCache.Items.TryGetValue(id, out var cached))
                     workshopMetadataCache.Items[id] = cached = new WorkshopCacheItem();
                 cached.Title = workshopTitles.GetValueOrDefault(id, id);
-                cached.Requirements =
-                    workshopRequirements.GetValueOrDefault(id, new List<string>());
+                cached.Requirements = workshopRequirements.GetValueOrDefault(id, new List<string>());
                 cached.CheckedUtc = DateTime.UtcNow;
             }
             workshopMetadataCache.Save();
-            try
-            {
-                var healthIds = (fullScan ? roots : pendingIds)
-                    .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                if (healthIds.Count > 0)
-                    await RefreshWorkshopHealthAsync(healthIds, CancellationToken.None);
-            }
-            catch (Exception ex)
+            try { await RefreshWorkshopHealthAsync(ids, token); }
+            catch (Exception ex) when (!token.IsCancellationRequested)
             {
                 Log($"Steam MOD 可用性檢查失敗，保留上次狀態：{ex.Message}");
             }
-            var discoveredIds = CollectReachableWorkshopIds(roots);
-            RefreshWorkshopDependencyCandidates(roots, discoveredIds);
-            var downloadIds = (fullScan ? originalManagedIds : pendingIds)
-                .Where(id => !IsWorkshopDownloaded(id)).ToList();
-            foreach (var id in downloadIds)
-            {
-                ResolvedModsText.Text = $"正在下載 Workshop {id}…";
-                var args = $"+force_install_dir \"{settings.InstallDirectory}\" +login anonymous " +
-                    $"+workshop_download_item 108600 {id} validate +quit";
-                var code = await RunProcessAsync(settings.SteamCmdPath, args,
-                    Path.GetDirectoryName(settings.SteamCmdPath)!);
-                if (code != 0) Log($"Workshop {id} 下載結束代碼：{code}");
-            }
-
-            var (acceptedPending, failedPending) = ClassifyPendingWorkshopIds(
-                pendingIds, originalManagedIds);
-            var finalManagedIds = originalManagedIds.Concat(acceptedPending)
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            SetManagedWorkshopIds(finalManagedIds);
-            WorkshopBox.Text = string.Join(';', failedPending);
-
-            var (_, missingAfter) = FindInstalledModEntries(finalManagedIds, false);
-            SortModEntriesByDependencies();
-            if (acceptedPending.Except(originalManagedIds,
-                    StringComparer.OrdinalIgnoreCase).Any())
-                SetConfigDirty(true);
-            if (failedPending.Count > 0)
-                MessageBox.Show(
-                    "下列新增項目未完成下載，已保留在新增欄位，可稍後直接重試：\n" +
-                    string.Join("\n", failedPending),
-                    "部分 Workshop 尚未加入", MessageBoxButton.OK, MessageBoxImage.Warning);
-            if (missingAfter.Count > 0)
-                MessageBox.Show(
-                    $"下列已管理 Workshop 找不到目前 Build 42 mod.info／Mod ID：\n{string.Join("\n", missingAfter)}\n\n" +
-                    "項目仍保留在伺服器清單；可能是純素材、下載不完整或尚未支援 Build 42。",
-                    "部分項目無法解析", MessageBoxButton.OK, MessageBoxImage.Warning);
-            else if (resolvedModEntries.Any(entry =>
-                         entry.Status.Contains("缺少依賴") ||
-                         entry.Status.Contains("依賴尚未勾選")))
-                MessageBox.Show(
-                    "解析完成，但部分已勾選 Mod ID 尚未滿足 mod.info 的硬依賴。\n\n" +
-                    "請從 Steam 依賴候選中選擇要加入的 Workshop，或取消不需要的相容補丁。",
-                    "需要選擇依賴", MessageBoxButton.OK, MessageBoxImage.Information);
-            else
-                MessageBox.Show("解析完成。新 Mod ID 不會自動啟用；請勾選需要的項目，再按「套用勾選與順序」。\n尚未寫入 PZ INI。",
-                    "模組管理清單已更新");
+            token.ThrowIfCancellationRequested();
+            if (identity != CurrentConfigIdentity() ||
+                !string.Equals(install, InstallPathBox.Text.Trim(), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("伺服器設定檔已切換，請重新預覽。");
+            var toDownload = ids.Where(id => !IsWorkshopDownloaded(id)).ToList();
+            await DownloadWorkshopItemsAsync(steamCmd, install, toDownload, token);
+            token.ThrowIfCancellationRequested();
+            if (identity != CurrentConfigIdentity() ||
+                !string.Equals(install, InstallPathBox.Text.Trim(), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("伺服器設定檔已切換，請重新預覽。");
+            if (resolvedModEntries.Count > 0) RememberPendingModSelections();
+            var (_, unresolved) = ScanInstalledModEntries(ids, false, true);
+            RefreshWorkshopDependencyCandidates(ids, CollectReachableWorkshopIds(ids));
+            SetWorkshopImportStatus("已重新檢查 {0} 個 Workshop，{1} 個尚未解析。", ids.Count, unresolved.Count);
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            Log($"模組解析失敗：{ex}");
-            MessageBox.Show($"模組解析失敗，但管理器會繼續執行：\n{ex.Message}",
-                "模組解析失敗", MessageBoxButton.OK, MessageBoxImage.Error);
+            SetWorkshopImportStatus("已取消工作坊作業，已下載的檔案會保留。");
         }
+        catch (Exception ex) { SetWorkshopImportStatus("工作坊作業失敗：{0}", ex.Message); }
         finally
         {
-            ResolveModsButton.IsEnabled = true;
-            ResolveNewModsButton.IsEnabled = true;
+            workshopImportCancellation = null;
+            WorkshopImportActions.IsEnabled = true;
             ModResolveProgress.Visibility = Visibility.Collapsed;
+            CancelWorkshopImportButton.Visibility = Visibility.Collapsed;
         }
     }
 
-    private bool IsWorkshopDownloaded(string workshopId)
-    {
-        foreach (var itemRoot in GetWorkshopItemRoots(workshopId).Where(Directory.Exists))
-        {
-            try
-            {
-                if (Directory.EnumerateFileSystemEntries(itemRoot, "*",
-                        SearchOption.AllDirectories).Any())
-                    return true;
-            }
-            catch (Exception ex) { Log($"無法確認 Workshop {workshopId} 下載狀態：{ex.Message}"); }
-        }
-        return false;
-    }
+
+    private bool IsWorkshopDownloaded(string workshopId) =>
+        WorkshopImportService.HasDownloadedContent(GetWorkshopContentRoots(), workshopId);
 
     private (List<string> Accepted, List<string> Failed) ClassifyPendingWorkshopIds(
         IEnumerable<string> pendingIds, IEnumerable<string> existingIds)
@@ -2734,6 +2659,7 @@ SandboxVars = {
 
     private void RefreshLocalMods_Click(object sender, RoutedEventArgs e)
     {
+        if (!CanChangeWorkshopSelection()) return;
         if (!TryPrepareModResolver(false)) return;
         if (managedWorkshopIds.Count == 0)
         {
@@ -2742,10 +2668,12 @@ SandboxVars = {
                 MessageBox.Show("目前伺服器尚未加入 Workshop 或本機 Mod。", "清單為空");
                 return;
             }
-            FindInstalledModEntries(Array.Empty<string>(), false);
+            if (resolvedModEntries.Count > 0) RememberPendingModSelections();
+            ScanInstalledModEntries(Array.Empty<string>(), false, true);
             return;
         }
-        FindInstalledModEntries(managedWorkshopIds, false);
+        if (resolvedModEntries.Count > 0) RememberPendingModSelections();
+        ScanInstalledModEntries(managedWorkshopIds, false, true);
     }
 
     private void AddSelectedWorkshopDependencies_Click(object sender, RoutedEventArgs e)
@@ -2760,8 +2688,7 @@ SandboxVars = {
             return;
         }
 
-        var current = ParseWorkshopIds(WorkshopBox.Text);
-        if (current == null) return;
+        var current = NormalizeWorkshopList(WorkshopBox.Text).Split(';', StringSplitOptions.RemoveEmptyEntries);
         var combined = current.Concat(selected).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         WorkshopBox.Text = string.Join(';', combined);
         foreach (var entry in workshopDependencyEntries.Where(entry => entry.Include))
@@ -2770,7 +2697,7 @@ SandboxVars = {
             entry.Status = "已加入輸入清單；等待重新解析";
         }
         WorkshopDependencyGrid.Items.Refresh();
-        ResolvedModsText.Text = $"已放入新增欄位 {selected.Count} 個候選；請按「加入並解析」。";
+        SetWorkshopImportStatus("已加入 {0} 個候選，請按「預覽並匯入」。", selected.Count);
     }
 
     private bool TryPrepareModResolver(bool requireSteamCmd = true)
@@ -2825,7 +2752,7 @@ SandboxVars = {
     {
         var queue = new Queue<string>(roots);
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        while (queue.Count > 0 && visited.Count < 100)
+        while (queue.Count > 0)
         {
             var id = queue.Dequeue();
             if (!visited.Add(id) || !workshopMetadataCache.Items.TryGetValue(id, out var cached)) continue;
@@ -2841,7 +2768,7 @@ SandboxVars = {
         var result = new List<string>();
         var queue = new Queue<string>(roots);
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        while (queue.Count > 0 && visited.Count < 100)
+        while (queue.Count > 0)
         {
             var id = queue.Dequeue();
             if (!visited.Add(id)) continue;
@@ -2854,7 +2781,7 @@ SandboxVars = {
     }
 
     private async Task<HashSet<string>> DiscoverWorkshopDependenciesAsync(
-        List<string> roots, bool forceRefresh)
+        List<string> roots, CancellationToken token)
     {
         using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("PZServerManager/" + AppVersion);
@@ -2862,8 +2789,9 @@ SandboxVars = {
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var refreshed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var rateLimitBlocked = false;
-        while (queue.Count > 0 && visited.Count < 100)
+        while (queue.Count > 0)
         {
+            token.ThrowIfCancellationRequested();
             var id = queue.Dequeue();
             if (!visited.Add(id)) continue;
             ResolvedModsText.Text = $"正在向 Steam 檢查依賴：{id}（{visited.Count}）";
@@ -2873,14 +2801,14 @@ SandboxVars = {
                 workshopTitles[id] = cached!.Title;
                 workshopRequirements[id] = cached.Requirements.ToList();
             }
-            if ((!forceRefresh && hasCache) || rateLimitBlocked)
+            if (rateLimitBlocked)
             {
                 EnqueueKnownWorkshopDependencies(id, visited, queue);
                 continue;
             }
             try
             {
-                var fetch = await FetchWorkshopPageWithRetryAsync(client, id, hasCache);
+                var fetch = await FetchWorkshopPageWithRetryAsync(client, id, hasCache, token);
                 if (fetch.RateLimitBlocked)
                 {
                     rateLimitBlocked = true;
@@ -2900,8 +2828,9 @@ SandboxVars = {
                 refreshed.Add(id);
                 foreach (var dependency in dependencies)
                     if (!visited.Contains(dependency)) queue.Enqueue(dependency);
-                await Task.Delay(TimeSpan.FromMilliseconds(1100 + Random.Shared.Next(100, 350)));
+                await Task.Delay(TimeSpan.FromMilliseconds(1100 + Random.Shared.Next(100, 350)), token);
             }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 Log($"無法從 Steam 取得 Workshop {id} 依賴：{ex.Message}");
@@ -2920,15 +2849,15 @@ SandboxVars = {
     }
 
     private async Task<(string? Html, bool RateLimitBlocked)> FetchWorkshopPageWithRetryAsync(
-        HttpClient client, string id, bool hasCache)
+        HttpClient client, string id, bool hasCache, CancellationToken token)
     {
         var attempts = hasCache ? 1 : 4;
         for (var attempt = 0; attempt < attempts; attempt++)
         {
             using var response = await client.GetAsync(
-                $"https://steamcommunity.com/sharedfiles/filedetails/?id={id}");
+                $"https://steamcommunity.com/sharedfiles/filedetails/?id={id}", token);
             if (response.IsSuccessStatusCode)
-                return (await response.Content.ReadAsStringAsync(), false);
+                return (await response.Content.ReadAsStringAsync(token), false);
             if ((int)response.StatusCode == 429)
             {
                 if (attempt + 1 >= attempts) return (null, true);
@@ -2936,12 +2865,12 @@ SandboxVars = {
                 ResolvedModsText.Text =
                     $"Steam 請求過於頻繁；{Math.Ceiling(delay.TotalSeconds):0} 秒後重試 Workshop {id}…";
                 Log($"Steam Workshop 429：等待 {delay.TotalSeconds:0.0} 秒後重試（{attempt + 1}/{attempts - 1}）。");
-                await Task.Delay(delay);
+                await Task.Delay(delay, token);
                 continue;
             }
             if ((int)response.StatusCode >= 500 && attempt + 1 < attempts)
             {
-                await Task.Delay(CalculateWorkshopRetryDelay(response, attempt));
+                await Task.Delay(CalculateWorkshopRetryDelay(response, attempt), token);
                 continue;
             }
             response.EnsureSuccessStatusCode();
@@ -3043,7 +2972,11 @@ SandboxVars = {
     }
 
     private (List<ModEntry> Entries, List<string> MissingWorkshopIds) FindInstalledModEntries(
-        IEnumerable<string> workshopIds, bool selectNewSingles)
+        IEnumerable<string> workshopIds, bool selectNewSingles) =>
+        ScanInstalledModEntries(workshopIds, selectNewSingles, false);
+
+    private (List<ModEntry> Entries, List<string> MissingWorkshopIds) ScanInstalledModEntries(
+        IEnumerable<string> workshopIds, bool selectNewSingles, bool preservePendingMaps)
     {
         var ids = workshopIds.Where(id => !string.IsNullOrWhiteSpace(id))
             .Select(id => id.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -3161,7 +3094,7 @@ SandboxVars = {
         resolvedWorkshopIdentity = string.Join(';', ids);
         UpdateModEntryDiagnostics();
         RefreshModGrid();
-        RefreshMapCandidates(false);
+        RefreshMapCandidates(preservePendingMaps);
         foreach (var obsolete in previousOrder.Where(obsoleteBuildVariantIds.Contains))
             Log($"已排除非目前 Build 42 變體 Mod ID：{obsolete}");
         return (resolvedModEntries, missing);
@@ -3328,7 +3261,7 @@ SandboxVars = {
     private static string ModInfoValue(string text, string key)
     {
         var matches = Regex.Matches(text,
-            $@"(?im)^\s*{Regex.Escape(key)}\s*=\s*(.+?)\s*$");
+            $@"(?im)^[^\S\r\n]*{Regex.Escape(key)}[^\S\r\n]*=([^\r\n]*)");
         return matches.Count == 0 ? "" : matches[^1].Groups[1].Value.Trim();
     }
 
@@ -3597,24 +3530,16 @@ SandboxVars = {
 
     private void RefreshModGrid()
     {
-        var selected = ResolvedModsGrid.SelectedItem as ModEntry;
         ApplyModHealthAndRuntimeData();
         for (var i = 0; i < resolvedModEntries.Count; i++)
             resolvedModEntries[i].Order = i + 1;
-        ResolvedModsGrid.ItemsSource = null;
-        var enabled = resolvedModEntries.Count(entry => entry.Enabled && entry.CanEnable);
-        var warnings = resolvedModEntries.Count(entry =>
-            entry.Status != "可用" || entry.HasHealthIssue || entry.RuntimeErrorCount > 0);
-        var errors = modRuntimeIssueStore.TotalCount;
-        ResolvedModsText.Text =
-            $"共 {resolvedModEntries.Count} 個清單項目；已啟用 {enabled}；需確認 {warnings}；已歸因 ERROR {errors}";
         ApplyModFilter();
-        if (selected != null && ResolvedModsGrid.Items.Contains(selected))
-            ResolvedModsGrid.SelectedItem = selected;
     }
 
     private void ApplyModHealthAndRuntimeData()
     {
+        var installed = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var roots = GetWorkshopContentRoots().ToArray();
         foreach (var entry in resolvedModEntries)
         {
             var labels = new List<string>();
@@ -3630,7 +3555,10 @@ SandboxVars = {
                 }
                 else
                     labels.Add(LocalizationService.Translate("尚未檢查"));
-                if (!IsWorkshopDownloaded(entry.WorkshopId))
+                if (!installed.TryGetValue(entry.WorkshopId, out var hasContent))
+                    installed[entry.WorkshopId] = hasContent = entry.SourceFile.Length > 0 &&
+                        File.Exists(entry.SourceFile) || WorkshopImportService.HasDownloadedContent(roots, entry.WorkshopId);
+                if (!hasContent)
                 {
                     labels.Add(LocalizationService.Translate("本機未下載"));
                     hasHealthIssue = true;
@@ -3863,146 +3791,33 @@ SandboxVars = {
 
     private void RemoveSelectedWorkshop_Click(object sender, RoutedEventArgs e)
     {
-        ResolvedModsGrid.CommitEdit(DataGridEditingUnit.Cell, true);
-        ResolvedModsGrid.CommitEdit(DataGridEditingUnit.Row, true);
-        if (ResolvedModsGrid.SelectedItem is not ModEntry selected)
-        {
-            MessageBox.Show("請先選取要移出的項目。", "尚未選取項目");
-            return;
-        }
-
-        if (!selected.HasWorkshopId)
-        {
-            var localStillProvided = resolvedModEntries.Any(entry =>
-                !ReferenceEquals(entry, selected) &&
-                string.Equals(entry.ModId, selected.ModId, StringComparison.OrdinalIgnoreCase));
-            var localDependents = PreviewDependentMods(localStillProvided
-                    ? Array.Empty<string>() : new[] { selected.ModId },
-                new[] { selected });
-            if (MessageBox.Show(
-                    $"要從此伺服器的待套用 Mods 清單移出 {selected.ModId} 嗎？\n\n" +
-                    (localDependents.Count > 0
-                        ? "將連帶停用：" + string.Join(", ", localDependents) + "\n\n"
-                        : "") +
-                    "只會移除管理清單與相關地圖，不會刪除本機檔案。",
-                    "移出本機模組", MessageBoxButton.YesNo,
-                    MessageBoxImage.Warning) != MessageBoxResult.Yes)
-                return;
-            var disabled = RemoveLocalModEntry(selected);
-            ResolvedModsText.Text = disabled.Count == 0
-                ? $"已移出本機 Mod {selected.ModId}；尚未寫入 INI。"
-                : $"已移出 {selected.ModId}；連帶停用：{string.Join(", ", disabled)}";
-            return;
-        }
-
-        var workshopId = selected.WorkshopId;
-        var affectedEntries = resolvedModEntries.Where(entry =>
-            string.Equals(entry.WorkshopId, workshopId, StringComparison.OrdinalIgnoreCase)).ToList();
-        var remainingSourceIds = resolvedModEntries.Except(affectedEntries)
-            .Where(entry => !string.IsNullOrWhiteSpace(entry.ModId)).Select(entry => entry.ModId)
+        if (!CanChangeWorkshopSelection()) return;
+        var selection = GetSelectedMods();
+        if (selection.Count == 0) return;
+        var workshopIds = selection.Where(entry => entry.HasWorkshopId).Select(entry => entry.WorkshopId)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var unavailableIds = affectedEntries.Where(entry => !string.IsNullOrWhiteSpace(entry.ModId))
-            .Select(entry => entry.ModId).Where(id => !remainingSourceIds.Contains(id));
-        var affectedDependents = PreviewDependentMods(unavailableIds, affectedEntries);
-        if (MessageBox.Show(
-                $"要將 Workshop {workshopId} 移出此伺服器嗎？\n\n" +
-                $"會同步移除其 {affectedEntries.Count} 個清單項目、相關地圖與重生點。\n" +
-                (affectedDependents.Count > 0
-                    ? "將連帶停用：" + string.Join(", ", affectedDependents) + "\n"
-                    : "沒有其他已啟用 Mod 會被連帶停用。\n") +
-                "本機已下載檔案不會刪除；按下「儲存全部設定」前也不會修改 INI。",
-                "移出伺服器", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
-            return;
-
-        var disabledDependents = RemoveManagedWorkshop(workshopId);
-        ResolvedModsText.Text = disabledDependents.Count == 0
-            ? $"已將 Workshop {workshopId} 移出待儲存清單；本機檔案仍保留。"
-            : $"已移出 Workshop {workshopId}，並停用相依 Mod：{string.Join(", ", disabledDependents)}";
+        var affectedEntries = resolvedModEntries.Where(entry => workshopIds.Contains(entry.WorkshopId) ||
+            selection.Contains(entry) && !entry.HasWorkshopId).ToList();
+        var plan = PlanModChanges(affectedEntries, true);
+        if (!ConfirmModChanges("移出選取來源", plan, workshopIds.Count, true)) return;
+        ApplyModRemoval(plan, workshopIds);
     }
 
     private List<string> RemoveManagedWorkshop(string workshopId)
     {
-        var enabledBefore = resolvedModEntries.Where(entry => entry.Enabled && entry.CanEnable)
-            .Select(entry => entry.ModId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var removedEntries = resolvedModEntries.Where(entry =>
-            string.Equals(entry.WorkshopId, workshopId, StringComparison.OrdinalIgnoreCase)).ToList();
-        var removedModIds = removedEntries.Where(entry => !string.IsNullOrWhiteSpace(entry.ModId))
-            .Select(entry => entry.ModId)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var remainingEntries = resolvedModEntries.Except(removedEntries).ToList();
-        var stillProvided = remainingEntries.Where(entry => !string.IsNullOrWhiteSpace(entry.ModId))
-            .Select(entry => entry.ModId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var unavailable = removedModIds.Where(id => !stillProvided.Contains(id)).ToList();
-
-        var removedMapFolders = removedEntries.SelectMany(entry => entry.MapFolders)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var remainingMapFolders = remainingEntries.SelectMany(entry => entry.MapFolders)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        removedMapFolders.ExceptWith(remainingMapFolders);
-
-        managedWorkshopIds.RemoveAll(id =>
-            string.Equals(id, workshopId, StringComparison.OrdinalIgnoreCase));
-        resolvedModEntries.RemoveAll(entry =>
-            string.Equals(entry.WorkshopId, workshopId, StringComparison.OrdinalIgnoreCase));
-        var disabledDependents = DisableDependentMods(unavailable);
-        var desiredEnabledIds = enabledBefore.Where(stillProvided.Contains)
-            .Except(disabledDependents, StringComparer.OrdinalIgnoreCase).ToList();
-        settings.WorkshopItems = ManagedWorkshopItems();
-        resolvedWorkshopIdentity = settings.WorkshopItems;
-        settings.Mods = string.Join(';', desiredEnabledIds);
-        ModsBox.Text = settings.Mods;
-
-        if (removedMapFolders.Count > 0)
-        {
-            var maps = NormalizeSemicolonList(MapFoldersBox.Text)
-                .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Where(map => !removedMapFolders.Contains(map)).ToList();
-            if (!maps.Contains("Muldraugh, KY", StringComparer.OrdinalIgnoreCase))
-                maps.Add("Muldraugh, KY");
-            settings.MapFolders = string.Join(';', maps.Distinct(StringComparer.OrdinalIgnoreCase));
-            MapFoldersBox.Text = settings.MapFolders;
-            spawnRegionSelectionTouched = true;
-        }
-
-        FindInstalledModEntries(managedWorkshopIds, false);
-        SetConfigDirty(true);
-        return disabledDependents;
+        var workshopIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { workshopId };
+        var plan = PlanModChanges(resolvedModEntries.Where(entry => workshopIds.Contains(entry.WorkshopId)).ToList(), true);
+        ApplyModRemoval(plan, workshopIds);
+        return plan.Dependents;
     }
 
     private List<string> RemoveLocalModEntry(ModEntry entry)
     {
-        var enabledBefore = resolvedModEntries.Where(item => item.Enabled && item.CanEnable)
-            .Select(item => item.ModId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var removedMapFolders = entry.MapFolders.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var remainingEntries = resolvedModEntries.Where(other => !ReferenceEquals(other, entry)).ToList();
-        var sharedMapFolders = remainingEntries
-            .SelectMany(other => other.MapFolders).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        removedMapFolders.ExceptWith(sharedMapFolders);
-        resolvedModEntries.Remove(entry);
-        var stillProvided = remainingEntries.Where(item => !string.IsNullOrWhiteSpace(item.ModId))
-            .Select(item => item.ModId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var unavailable = stillProvided.Contains(entry.ModId)
-            ? Array.Empty<string>() : new[] { entry.ModId };
-        var disabledDependents = DisableDependentMods(unavailable);
-        var desiredEnabledIds = enabledBefore.Where(stillProvided.Contains)
-            .Except(disabledDependents, StringComparer.OrdinalIgnoreCase).ToList();
-        settings.Mods = string.Join(';', desiredEnabledIds);
-        ModsBox.Text = settings.Mods;
-        if (removedMapFolders.Count > 0)
-        {
-            var maps = NormalizeSemicolonList(MapFoldersBox.Text)
-                .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Where(map => !removedMapFolders.Contains(map)).ToList();
-            if (!maps.Contains("Muldraugh, KY", StringComparer.OrdinalIgnoreCase))
-                maps.Add("Muldraugh, KY");
-            settings.MapFolders = string.Join(';', maps.Distinct(StringComparer.OrdinalIgnoreCase));
-            MapFoldersBox.Text = settings.MapFolders;
-            spawnRegionSelectionTouched = true;
-        }
-        FindInstalledModEntries(managedWorkshopIds, false);
-        SetConfigDirty(true);
-        return disabledDependents;
+        var plan = PlanModChanges([entry], true);
+        ApplyModRemoval(plan, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        return plan.Dependents;
     }
+
 
     private List<string> PreviewDependentMods(IEnumerable<string> unavailableIds,
         IEnumerable<ModEntry> excludedEntries)
@@ -4077,24 +3892,17 @@ SandboxVars = {
         }
         var originalIndex = sortable.Select((entry, index) => (entry.ModId, index))
             .ToDictionary(item => item.ModId, item => item.index, StringComparer.OrdinalIgnoreCase);
-        var ready = indegree.Where(pair => pair.Value == 0).Select(pair => pair.Key)
-            .OrderBy(id => originalIndex[id]).ToList();
+        var ready = new PriorityQueue<string, int>();
+        foreach (var pair in indegree.Where(pair => pair.Value == 0))
+            ready.Enqueue(pair.Key, originalIndex[pair.Key]);
         var sorted = new List<ModEntry>();
-        while (ready.Count > 0)
+        while (ready.TryDequeue(out var id, out _))
         {
-            var id = ready[0];
-            ready.RemoveAt(0);
             sorted.Add(byId[id]);
-            foreach (var next in edges[id].OrderBy(next => originalIndex[next]))
-            {
-                if (--indegree[next] == 0)
-                {
-                    ready.Add(next);
-                    ready.Sort((left, right) => originalIndex[left].CompareTo(originalIndex[right]));
-                }
-            }
+            foreach (var next in edges[id])
+                if (--indegree[next] == 0) ready.Enqueue(next, originalIndex[next]);
         }
-        foreach (var entry in sortable.Where(entry => !sorted.Contains(entry)))
+        foreach (var entry in sortable.Where(entry => indegree[entry.ModId] > 0))
         {
             entry.HasOrderingCycle = true;
             sorted.Add(entry);
@@ -6238,8 +6046,11 @@ SandboxVars = {
         (!TryParseFlexibleDouble(row.CurrentValue, out var value) ||
          value < row.MinimumValue.Value || value > row.MaximumValue.Value);
 
-    private async void ResolveNewMods_Click(object sender, RoutedEventArgs e) =>
-        await ResolveModsAsync(false);
+    private async void ResolveNewMods_Click(object sender, RoutedEventArgs e)
+    {
+        var text = WorkshopBox.Text;
+        await PreviewWorkshopImportAsync(token => ExpandWorkshopInputAsync(text, token));
+    }
 
     private void ModSearchBox_TextChanged(object sender, TextChangedEventArgs e) => ApplyModFilter();
     private void ModFilterCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => ApplyModFilter();
@@ -6262,7 +6073,13 @@ SandboxVars = {
              filter == "Errors" && entry.RuntimeErrorCount > 0 ||
              filter == "Maps" && entry.MapFolders.Count > 0 ||
              filter == "Dependencies" && entry.Requires.Count > 0)).ToList();
+        var selected = ResolvedModsGrid.SelectedItems.OfType<ModEntry>().ToHashSet();
+        var primary = ResolvedModsGrid.SelectedItem as ModEntry;
         ResolvedModsGrid.ItemsSource = visible;
+        if (primary != null && visible.Contains(primary) && !ResolvedModsGrid.SelectedItems.Contains(primary))
+            ResolvedModsGrid.SelectedItems.Add(primary);
+        foreach (var entry in visible.Where(entry => entry != primary && selected.Contains(entry)))
+            if (!ResolvedModsGrid.SelectedItems.Contains(entry)) ResolvedModsGrid.SelectedItems.Add(entry);
         ResolvedModsText.Text =
             $"顯示 {visible.Count} / {resolvedModEntries.Count}；已啟用 {resolvedModEntries.Count(x => x.Enabled && x.CanEnable)}；問題 {resolvedModEntries.Count(x => x.HasHealthIssue)}；ERROR {modRuntimeIssueStore.TotalCount}";
     }
@@ -6312,24 +6129,7 @@ SandboxVars = {
 
     private void SelectVisibleMods_Click(object sender, RoutedEventArgs e)
     {
-        if (ResolvedModsGrid.ItemsSource is not IEnumerable<ModEntry> visible) return;
-        foreach (var entry in visible.Where(entry => entry.CanEnable)) entry.Enabled = true;
-        RefreshModGrid();
-        SetConfigDirty(true);
-    }
-
-    private void ClearVisibleMods_Click(object sender, RoutedEventArgs e)
-    {
-        if (ResolvedModsGrid.ItemsSource is not IEnumerable<ModEntry> visibleSource) return;
-        var visible = visibleSource.ToList();
-        if (visible.Any(entry => entry.Enabled && (entry.MapFolders.Count > 0 ||
-                resolvedModEntries.Any(other => other.Enabled && other.Requires.Contains(entry.ModId,
-                    StringComparer.OrdinalIgnoreCase)))) &&
-            MessageBox.Show("目前結果包含地圖或其他已啟用模組的依賴。取消後，套用時會同步移除 Mods／Map，並再次檢查依賴。確定繼續？",
-                "確認取消模組", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
-        foreach (var entry in visible) entry.Enabled = false;
-        RefreshModGrid();
-        SetConfigDirty(true);
+        ResolvedModsGrid.SelectAll();
     }
 
     private void RunEnvironmentCheck_Click(object sender, RoutedEventArgs e)

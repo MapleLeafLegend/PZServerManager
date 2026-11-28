@@ -17,7 +17,7 @@
       <StackPanel Orientation="Horizontal">
         <TextBlock Text="BUILD 42 伺服器管理器" FontWeight="SemiBold" FontSize="23"/>
        <Border Background="#8A641F" CornerRadius="3" Padding="7,2" Margin="10,5,0,3">
-        <TextBlock x:Name="HeaderVersionText" Text="v2.0.2" FontWeight="Bold" FontSize="12" VerticalAlignment="Center"/>
+        <TextBlock x:Name="HeaderVersionText" Text="v2.1.0" FontWeight="Bold" FontSize="12" VerticalAlignment="Center"/>
        </Border>
       </StackPanel>
      </StackPanel>
@@ -498,7 +498,7 @@
       </TabItem>
        <TabItem x:Name="ModsPage" Header="模組">
         <Grid Margin="2">
-         <TabControl Background="#182026" BorderBrush="#354650"
+         <TabControl x:Name="WorkshopTabs" Background="#182026" BorderBrush="#354650"
           HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
           ItemContainerStyle="{StaticResource DenseSettingsTabItem}">
           <TabItem Header="Workshop／依賴">
@@ -510,8 +510,8 @@
             <Grid>
              <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
              <StackPanel>
-              <TextBlock Text="新增 Workshop ID（分號分隔）" Foreground="#E1A84B" FontWeight="Bold"/>
-              <TextBlock Text="此欄只用來新增，成功解析後會自動清空。既有項目請到「伺服器模組」啟用、停用或移出。"
+              <TextBlock Text="匯入工作坊模組" Foreground="#E1A84B" FontWeight="Bold"/>
+              <TextBlock Text="貼上 Steam 收藏網址、單一模組網址或一批 Workshop ID，也可從本機 Steam 或檔案匯入。"
                Foreground="#AFC0C8" TextWrapping="Wrap" Margin="0,3,12,6"/>
              </StackPanel>
              <Border Grid.Column="1" Background="#10231D" BorderBrush="#297052" BorderThickness="1"
@@ -522,19 +522,27 @@
             <TextBox x:Name="WorkshopBox" Grid.Row="1" AcceptsReturn="True" TextWrapping="Wrap"
              VerticalScrollBarVisibility="Auto"/>
             <Grid Grid.Row="2" Margin="0,8">
-             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-             <StackPanel Orientation="Horizontal">
-               <Button x:Name="ResolveNewModsButton" Content="加入並解析" Click="ResolveNewMods_Click" Background="#8A641F"/>
+             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+             <WrapPanel Grid.ColumnSpan="2" x:Name="WorkshopImportActions">
+               <Button x:Name="ResolveNewModsButton" Content="預覽並匯入" Click="ResolveNewMods_Click" Background="#8A641F"/>
+               <Button Content="從本機 Steam 匯入" Click="ImportLocalSteam_Click"/>
+               <Button Content="匯入清單檔" Click="ImportWorkshopFile_Click"/>
+               <Button Content="匯出本機 Steam 清單" Click="ExportLocalSteam_Click"/>
                <Button x:Name="ResolveModsButton" Content="重新檢查全部" Click="ResolveMods_Click" Background="#297052"/>
                <Button Content="重新掃描已加入" Click="RefreshLocalMods_Click"/>
                <Button x:Name="CheckModHealthButton" Content="檢查 MOD 可用性"
                 Click="CheckModHealth_Click" Background="#297052"
                 ToolTip="只檢查 Steam 狀態與本機完整性，不會下載、停用或移除 MOD"/>
+             </WrapPanel>
+             <TextBlock Grid.Row="1" x:Name="ResolvedModsText" Text="尚未解析" VerticalAlignment="Center"
+              Foreground="#AFC0C8" Margin="4" TextWrapping="Wrap"/>
+             <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal">
+              <ProgressBar x:Name="ModResolveProgress" Width="100" Height="8"
+               IsIndeterminate="True" Visibility="Collapsed" VerticalAlignment="Center"/>
+              <Button x:Name="CancelWorkshopImportButton" Content="取消匯入" Click="CancelWorkshopImport_Click"
+               Visibility="Collapsed"/>
              </StackPanel>
-             <TextBlock Grid.Column="1" x:Name="ResolvedModsText" Text="尚未解析" VerticalAlignment="Center"
-              Foreground="#AFC0C8" Margin="12,0" TextTrimming="CharacterEllipsis"/>
-             <ProgressBar Grid.Column="2" x:Name="ModResolveProgress" Width="130" Height="8"
-              IsIndeterminate="True" Visibility="Collapsed" VerticalAlignment="Center"/>
             </Grid>
             <Expander Grid.Row="3" Header="可選：檢查 Steam 頁面宣告的依賴候選" IsExpanded="False"
              Foreground="#E1A84B">
@@ -562,11 +570,12 @@
             </Expander>
            </Grid>
           </TabItem>
-           <TabItem Header="伺服器模組">
+           <TabItem x:Name="ServerModsTab" Header="伺服器模組">
            <Grid Margin="2">
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <Grid Margin="0,0,0,8">
-             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="190"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="190"/></Grid.ColumnDefinitions>
              <TextBox x:Name="ModSearchBox" ToolTip="搜尋 Workshop ID、Mod ID、名稱、分類、依賴或地圖"
               TextChanged="ModSearchBox_TextChanged"/>
              <ComboBox x:Name="ModFilterCombo" Grid.Column="1" Margin="4" SelectionChanged="ModFilterCombo_SelectionChanged">
@@ -575,17 +584,20 @@
               <ComboBoxItem Tag="Health">可用性問題</ComboBoxItem><ComboBoxItem Tag="Errors">有 ERROR</ComboBoxItem>
               <ComboBoxItem Tag="Maps">地圖</ComboBoxItem><ComboBoxItem Tag="Dependencies">框架／依賴</ComboBoxItem>
              </ComboBox>
-             <StackPanel Grid.Column="2" Orientation="Horizontal">
-              <Button Content="勾選目前結果" Click="SelectVisibleMods_Click"/>
-              <Button Content="取消目前結果" Click="ClearVisibleMods_Click"/>
+             <WrapPanel Grid.Row="1" Grid.ColumnSpan="2">
+              <Button Content="選取篩選結果" Click="SelectVisibleMods_Click"
+               ToolTip="也可用 Ctrl 選多筆，或用 Shift 選連續列"/>
+              <Button Content="啟用選取項目" Click="EnableSelectedMods_Click"/>
+              <Button Content="停用選取項目" Click="DisableSelectedMods_Click"/>
+              <Button Content="移出選取來源" Click="RemoveSelectedWorkshop_Click" Background="#7A433A"/>
               <Button Content="清除 ERROR 計數" Click="ClearModErrorCounts_Click"
                ToolTip="不刪除遊戲 LOG、MOD 或設定"/>
-             </StackPanel>
+             </WrapPanel>
             </Grid>
             <Grid Grid.Row="1">
              <Grid.ColumnDefinitions><ColumnDefinition Width="2.2*"/><ColumnDefinition Width="8"/><ColumnDefinition Width="1*"/></Grid.ColumnDefinitions>
              <DataGrid x:Name="ResolvedModsGrid" AutoGenerateColumns="False" CanUserAddRows="False"
-              CanUserDeleteRows="False" CanUserSortColumns="False" SelectionMode="Single" SelectionUnit="FullRow"
+              CanUserDeleteRows="False" CanUserSortColumns="False" SelectionMode="Extended" SelectionUnit="FullRow"
               HeadersVisibility="Column" GridLinesVisibility="Horizontal" Background="#10171B"
               BorderBrush="#3C515B" BorderThickness="1" Foreground="White" RowBackground="#142027"
               AlternatingRowBackground="#19272E">
@@ -653,10 +665,9 @@
                <Button Content="上移" Click="MoveModUp_Click"/>
                <Button Content="下移" Click="MoveModDown_Click"/>
                <Button Content="自動排序 MOD／地圖" Click="SortModsByDependencies_Click"/>
-               <Button Content="移出選取來源" Click="RemoveSelectedWorkshop_Click" Background="#7A433A"/>
               </StackPanel>
-              <TextBlock Grid.Column="1" Text="取消勾選＝停用 Mod ID；移出 Workshop 不會刪除本機檔案"
-               Foreground="#AFC0C8" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+              <TextBlock Grid.Column="1" Text="{Binding Text, ElementName=ResolvedModsText}"
+               Foreground="#AFC0C8" VerticalAlignment="Center" TextWrapping="Wrap" Margin="8,0"/>
              <Button Grid.Column="2" Content="套用勾選與順序（尚未寫入 INI）"
               Click="ApplySelectedMods_Click" Background="#8A641F"/>
             </Grid>
@@ -941,6 +952,7 @@
      </StackPanel>
      <ProgressBar x:Name="SetupProgressBar" Height="8" Margin="0,18,0,0" IsIndeterminate="True" Visibility="Collapsed"/>
      <TextBlock x:Name="SetupStatusText" Margin="0,10,0,0" Foreground="#E1A84B" TextWrapping="Wrap"/>
+     <Button Content="匯出本機 Steam 清單" Click="ExportLocalSteam_Click" HorizontalAlignment="Left"/>
      <Border x:Name="SetupActivityPanel" Visibility="Collapsed" Margin="0,12,0,0" Padding="14"
       Background="#10181C" BorderBrush="#526974" BorderThickness="1" CornerRadius="7">
       <StackPanel>
