@@ -607,6 +607,27 @@
     "已啟用 {0} 個模組，請查看狀態後儲存全部設定。": "Enabled {0} mods. Review their status and save all settings.",
     "已停用 {0} 個選取模組及 {1} 個相依模組，請儲存全部設定。": "Disabled {0} selected mods and {1} dependent mods. Save all settings to apply.",
     "已移出 {0} 個清單項目及 {1} 個 Workshop 來源，請儲存全部設定。": "Removed {0} rows and {1} Workshop sources. Save all settings to apply.",
-    "已加入 {0} 個候選，請按「預覽並匯入」。": "Added {0} candidates to the input. Select Preview and import."
+    "已加入 {0} 個候選，請按「預覽並匯入」。": "Added {0} candidates to the input. Select Preview and import.",
+    "匯入作者預設": "Import author preset",
+    "先匯入並解析 Workshop 收藏，再貼上作者的 Mod ID 和地圖順序。": "Import and resolve the Workshop collection, then paste the author's Mod IDs and map order.",
+    "解析並預覽": "Parse and preview",
+    "保留未列出的已啟用模組與地圖": "Keep active mods and maps omitted from the preset",
+    "略過 [B42] Mod Manager": "Skip [B42] Mod Manager",
+    "略過 Mod Load Order Sorter [b42]": "Skip Mod Load Order Sorter [b42]",
+    "套用作者預設（待儲存）": "Apply author preset (pending save)",
+    "作者預設超過可預覽的文字長度。": "The author preset exceeds the preview text limit.",
+    "找不到 Mod ID 清單。請貼上作者預設或 Mods= 內容。": "No mod list found. Paste an author preset or a Mods= list.",
+    "作者預設沒有可匯入的 Mod ID。": "The author preset contains no Mod IDs.",
+    "找到地圖順序標題，但缺少地圖清單。": "The map order heading has no map list.",
+    "已偵測到遊戲內管理工具。GUI 可直接套用順序；若其他模組有硬依賴，仍需保留相關工具。": "Detected in-game management tools. The GUI can apply the order directly. Keep any tool required by another mod.",
+    "找不到可用的 Mod ID，請先匯入或重新掃描 Workshop": "Unresolved Mod IDs. Import or rescan the Workshop items first",
+    "找不到地圖或其來源未啟用": "Missing maps or maps with disabled sources",
+    "必須先處理的依賴、互斥或校驗設定": "Required dependency, compatibility, or checksum changes",
+    "作者順序與下列載入規則不同": "Author order differs from these load-order rules",
+    "將略過的遊戲內管理工具": "In-game tools to skip",
+    "將停用的目前模組": "Currently enabled mods to disable",
+    "套用後的 Mod ID 順序": "Resulting Mod ID order",
+    "套用後的地圖順序": "Resulting map order",
+    "已套用作者預設，共 {0} 個啟用模組。請儲存全部設定。": "Applied the author preset with {0} active mods. Save all settings to write the changes."
   }
 }

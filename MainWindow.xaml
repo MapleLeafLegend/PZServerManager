@@ -17,7 +17,7 @@
       <StackPanel Orientation="Horizontal">
         <TextBlock Text="BUILD 42 伺服器管理器" FontWeight="SemiBold" FontSize="23"/>
        <Border Background="#8A641F" CornerRadius="3" Padding="7,2" Margin="10,5,0,3">
-        <TextBlock x:Name="HeaderVersionText" Text="v2.1.1" FontWeight="Bold" FontSize="12" VerticalAlignment="Center"/>
+        <TextBlock x:Name="HeaderVersionText" Text="v2.2.0" FontWeight="Bold" FontSize="12" VerticalAlignment="Center"/>
        </Border>
       </StackPanel>
      </StackPanel>
@@ -589,6 +589,7 @@
               <ComboBoxItem Tag="Maps">地圖</ComboBoxItem><ComboBoxItem Tag="Dependencies">框架／依賴</ComboBoxItem>
              </ComboBox>
              <WrapPanel Grid.Row="1" Grid.ColumnSpan="2">
+              <Button Content="匯入作者預設" Click="ImportAuthorPreset_Click" Background="#297052"/>
               <Button Content="選取篩選結果" Click="SelectVisibleMods_Click"
                ToolTip="也可用 Ctrl 選多筆，或用 Shift 選連續列"/>
               <Button Content="啟用選取項目" Click="EnableSelectedMods_Click"/>

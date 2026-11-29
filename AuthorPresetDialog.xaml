@@ -1,0 +1,33 @@
+<Window x:Class="PZServerManager.AuthorPresetDialog"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="匯入作者預設" Width="810" Height="650" MinWidth="560" MinHeight="450"
+ WindowStartupLocation="CenterOwner" Background="#182026" Foreground="#EAF0F2"
+ FontFamily="{DynamicResource AppUiFontFamily}">
+ <Grid Margin="16">
+  <Grid.RowDefinitions>
+   <RowDefinition Height="Auto"/><RowDefinition Height="140"/><RowDefinition Height="Auto"/>
+   <RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+  </Grid.RowDefinitions>
+  <TextBlock Text="先匯入並解析 Workshop 收藏，再貼上作者的 Mod ID 和地圖順序。"
+   TextWrapping="Wrap" Margin="4,0,4,6"/>
+  <TextBox x:Name="PresetBox" Grid.Row="1" AcceptsReturn="True" TextWrapping="Wrap"
+   VerticalScrollBarVisibility="Auto" TextChanged="PresetBox_TextChanged"/>
+  <WrapPanel Grid.Row="2" Margin="0,4">
+   <Button Content="解析並預覽" Click="Preview_Click"/>
+   <CheckBox x:Name="KeepExtrasBox" Content="保留未列出的已啟用模組與地圖"
+    VerticalAlignment="Center" Click="Option_Click" IsChecked="False"/>
+   <CheckBox x:Name="SkipManagerBox" Content="略過 [B42] Mod Manager"
+    VerticalAlignment="Center" Click="Option_Click" Visibility="Collapsed"/>
+   <CheckBox x:Name="SkipSorterBox" Content="略過 Mod Load Order Sorter [b42]"
+    VerticalAlignment="Center" Click="Option_Click" Visibility="Collapsed"/>
+  </WrapPanel>
+  <TextBox x:Name="PreviewBox" Grid.Row="3" IsReadOnly="True" TextWrapping="Wrap"
+   VerticalScrollBarVisibility="Auto"/>
+  <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
+   <Button Content="取消" IsCancel="True"/>
+   <Button x:Name="ApplyButton" Content="套用作者預設（待儲存）" IsEnabled="False"
+    Background="#8A641F" Click="Apply_Click"/>
+  </StackPanel>
+ </Grid>
+</Window>

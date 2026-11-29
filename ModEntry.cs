@@ -33,6 +33,7 @@ public sealed class ModEntry
     public string LastRuntimeErrorAt { get; set; } = "—";
     public string LastRuntimeErrorSummary { get; set; } = "尚無已歸因錯誤";
     public List<string> Requires { get; set; } = new();
+    public List<string> ExclusiveWith { get; } = new();
     public List<string> LoadBefore { get; set; } = new();
     public List<string> LoadAfter { get; set; } = new();
     public List<string> MapFolders { get; set; } = new();

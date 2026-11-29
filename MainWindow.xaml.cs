@@ -3257,7 +3257,10 @@ SandboxVars = {
                          StringComparison.OrdinalIgnoreCase)))
                 .Select(right => right.ModId).ToList();
             if (alternatives.Count > 0)
+            {
+                left.ExclusiveWith.AddRange(alternatives);
                 left.SelectionPolicy = "與 " + string.Join(", ", alternatives) + " 擇一";
+            }
         }
     }
 
@@ -3481,7 +3484,7 @@ SandboxVars = {
                 .Where(id => !known.Contains(id)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             var enabledExclusive = resolvedModEntries.Where(other =>
                     other.Enabled && !ReferenceEquals(other, entry) &&
-                    entry.SelectionPolicy.Contains(other.ModId, StringComparison.OrdinalIgnoreCase))
+                    entry.ExclusiveWith.Contains(other.ModId, StringComparer.OrdinalIgnoreCase))
                 .Select(other => other.ModId).ToList();
             entry.Dependencies = entry.Requires.Count == 0 ? "無" : string.Join(", ", entry.Requires);
             var ordering = new List<string>();
@@ -3749,15 +3752,11 @@ SandboxVars = {
 
         var detectedSet = resolvedMapEntries.Select(entry => entry.MapFolder)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var manualMaps = NormalizeSemicolonList(MapFoldersBox.Text)
-            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(map => !detectedSet.Contains(map)).ToList();
-        if (!manualMaps.Contains("Muldraugh, KY", StringComparer.OrdinalIgnoreCase))
-            manualMaps.Add("Muldraugh, KY");
+        var current = NormalizeSemicolonList(MapFoldersBox.Text)
+            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var selectedMaps = resolvedMapEntries.Where(entry => entry.Enabled)
             .Select(entry => entry.MapFolder);
-        MapFoldersBox.Text = string.Join(';', selectedMaps.Concat(manualMaps)
-            .Distinct(StringComparer.OrdinalIgnoreCase));
+        MapFoldersBox.Text = string.Join(';', AuthorPresetImport.MergeSelectedMapOrder(current, detectedSet, selectedMaps));
         settings.MapFolders = MapFoldersBox.Text;
         spawnRegionSelectionTouched = true;
         SetConfigDirty(true);
@@ -3950,7 +3949,7 @@ SandboxVars = {
         }
         var exclusive = enabled.SelectMany(entry => enabled
                 .Where(other => !ReferenceEquals(other, entry) &&
-                    entry.SelectionPolicy.Contains(other.ModId, StringComparison.OrdinalIgnoreCase))
+                    entry.ExclusiveWith.Contains(other.ModId, StringComparer.OrdinalIgnoreCase))
                 .Select(other => string.Compare(entry.ModId, other.ModId,
                     StringComparison.OrdinalIgnoreCase) < 0
                     ? $"{entry.ModId} ↔ {other.ModId}" : $"{other.ModId} ↔ {entry.ModId}"))

@@ -952,6 +952,7 @@ internal static partial class Program
             {
                 VerifyWorkshopImportUiFlow();
                 VerifyLuaChecksumFlow();
+                VerifyAuthorPresetFlow();
             }
 
             window.Close();
@@ -1092,6 +1093,89 @@ internal static partial class Program
             (bool)Invoke("UiToSettings", false)!,
             "Raw false edit did not survive into the normal GUI save workflow.");
         Console.WriteLine("LUA_CHECKSUM_SAVE_RELOAD_OK");
+    }
+
+    private static void VerifyAuthorPresetFlow()
+    {
+        var settings = (ServerSettings)Field("settings").GetValue(window)!;
+        var managed = (List<string>)Field("managedWorkshopIds").GetValue(window)!;
+        const string mapA = "North Yard - Creator’s Map";
+        const string mapB = "L'Étang, Sector 3";
+        const string manual = "Existing Manual Map";
+        const string numericMod = "1234567890123";
+        foreach (var (workshop, id, requires, map) in new[]
+        {
+            ("3567084868", "ModManager", "ModLoadOrderSorter_b42", ""),
+            ("3423660713", "ModLoadOrderSorter_b42", "", ""),
+            ("80006", "Preset Patch", numericMod, mapA),
+            ("80007", numericMod, "", mapB)
+        })
+        {
+            managed.Add(workshop);
+            var root = Path.Combine(settings.InstallDirectory, "steamapps", "workshop", "content", "108600",
+                workshop, "mods", id, "42");
+            Directory.CreateDirectory(root);
+            File.WriteAllText(Path.Combine(root, "mod.info"), $"id={id}\nrequire={requires}\n");
+            if (map.Length == 0) continue;
+            var dir = Path.Combine(root, "media", "maps", map);
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "map.info"), "title=Test");
+            File.WriteAllText(Path.Combine(dir, "0_0.lotheader"), "fixture");
+        }
+
+        Text("MapFoldersBox", manual + ";Muldraugh, KY");
+        Invoke("FindInstalledModEntries", managed.ToArray(), false);
+        var entries = (List<ModEntry>)Field("resolvedModEntries").GetValue(window)!;
+        var dialog = (Window)Activator.CreateInstance(typeof(AuthorPresetDialog), Flags, null,
+            [entries, new[] { manual, "Muldraugh, KY" }, false], null)!;
+        var input = (TextBox)dialog.FindName("PresetBox");
+        var output = (TextBox)dialog.FindName("PreviewBox");
+        var apply = (Button)dialog.FindName("ApplyButton");
+        var skipManager = (CheckBox)dialog.FindName("SkipManagerBox");
+        var skipSorter = (CheckBox)dialog.FindName("SkipSorterBox");
+        void Preview() => typeof(AuthorPresetDialog).GetMethod("Preview", Flags)!.Invoke(dialog, null);
+        input.Text = $"排序与启用\\\n說明：先匯入收藏。\\\n" +
+            $"Example_Preset:ModLoadOrderSorter_b42;ModManager;Preset Patch;{numericMod};\\\n" +
+            $"地图顺序：\\\n{mapA};{manual};{mapB};Muldraugh, KY";
+        Preview();
+        Assert(apply.IsEnabled && skipManager.Visibility == Visibility.Visible && skipSorter.Visibility == Visibility.Visible,
+            "Named author preset, numeric Mod ID, map heading, or helper detection failed.");
+        Assert(output.Text.Contains($"{numericMod} → Preset Patch"),
+            "Preview did not expose the intentional dependency order mismatch.");
+        skipSorter.IsChecked = true;
+        Preview();
+        Assert(!apply.IsEnabled && output.Text.Contains("ModManager ← ModLoadOrderSorter_b42"),
+            "Skipping the sort helper did not expose the retained manager's hard dependency.");
+        skipManager.IsChecked = true;
+        Preview();
+        Assert(apply.IsEnabled && output.Text.Contains("將略過的遊戲內管理工具"),
+            "Skipping both detected tools should keep an otherwise complete preset applicable.");
+
+        var validText = input.Text;
+        input.Text = "Mods=MissingPrescribedMod;Preset Patch\nMap=MissingPrescribedMap";
+        Preview();
+        Assert(!apply.IsEnabled && output.Text.Contains("MissingPrescribedMod") &&
+            output.Text.Contains("MissingPrescribedMap"), "Preview failed to report missing author preset items.");
+        input.Text = validText;
+        Preview();
+        var plan = typeof(AuthorPresetDialog).GetProperty("Result", Flags)!.GetValue(dialog)!;
+        dialog.Close();
+        Invoke("StageAuthorPreset", plan);
+        var expectedMods = $"Preset Patch;{numericMod}";
+        var expectedMaps = $"{mapA};{manual};{mapB};Muldraugh, KY";
+        Assert((bool)Invoke("UiToSettings", false)! && (bool)Invoke("EnsureModIdsResolved")! &&
+            ((TextBox)Control("ModsBox")).Text == expectedMods &&
+            ((TextBox)Control("MapFoldersBox")).Text == expectedMaps, "The normal save pipeline reordered the author preset.");
+        Field("explicitConfigWriteAuthorized").SetValue(window, true);
+        try { Invoke("WriteServerConfig"); }
+        finally { Field("explicitConfigWriteAuthorized").SetValue(window, false); }
+        Assert((bool)Field("lastConfigWriteSucceeded").GetValue(window)! &&
+            (bool)Invoke("TryLoadExistingConfig", true)! &&
+            ((TextBox)Control("ModsBox")).Text == expectedMods &&
+            ((TextBox)Control("MapFoldersBox")).Text == expectedMaps &&
+            managed.Contains("3567084868") && managed.Contains("3423660713"),
+            "Saving and reloading changed author order or removed skipped Workshop sources.");
+        Console.WriteLine("AUTHOR_PRESET_SAVE_RELOAD_OK");
     }
 
     private static void UpdateHarnessLayout()
