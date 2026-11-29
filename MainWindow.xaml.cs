@@ -1447,6 +1447,11 @@ SandboxVars = {
         foreach (var row in featuredSandboxRows.Where(row =>
                      !string.Equals(row.CurrentValue, row.OriginalValue, StringComparison.Ordinal)))
         {
+            if (row.DeclaredModOption is not null && !row.ExistsInSandbox)
+            {
+                text = InsertDeclaredModOption(text, row);
+                continue;
+            }
             var dot = row.Key.IndexOf('.');
             var section = dot > 0 ? row.Key[..dot] : null;
             var key = dot > 0 ? row.Key[(dot + 1)..] : row.Key;
@@ -1683,6 +1688,7 @@ SandboxVars = {
                 "找不到啟動批次檔");
             return;
         }
+        if (!TryPrepareServerJava(launcher, interactive, out var serverJavaOptions)) return;
         var databasePath = Path.Combine(settings.DataDirectory, "db", settings.ServerName + ".db");
         if (!File.Exists(databasePath) && string.IsNullOrWhiteSpace(settings.AdminPassword))
         {
@@ -1711,7 +1717,7 @@ SandboxVars = {
             };
         var inheritedJavaOptions = Environment.GetEnvironmentVariable("JAVA_TOOL_OPTIONS") ?? "";
         startInfo.Environment["JAVA_TOOL_OPTIONS"] =
-            $"{inheritedJavaOptions} -Dfile.encoding={javaCharset}".Trim();
+            $"{inheritedJavaOptions} -Dfile.encoding={javaCharset} {serverJavaOptions}".Trim();
         Log($"PZ 文字編碼：{serverTextEncoding.WebName}；JVM -Dfile.encoding={javaCharset}。" +
             $" Windows 目前語系：{CultureInfo.CurrentCulture.Name}（ANSI {CultureInfo.CurrentCulture.TextInfo.ANSICodePage}）。");
         serverProcess = new Process {
@@ -1765,6 +1771,8 @@ SandboxVars = {
     private void HandleServerOutput(string line, bool isError)
     {
         Log(isError ? "[伺服器] " + line : line);
+        if (line.TrimStart().StartsWith("[ZB]", StringComparison.Ordinal))
+            zombieBuddyOutputSeen = true;
         if (line.Contains("Lua(MOD:", StringComparison.OrdinalIgnoreCase) ||
             line.Contains("workshop\\content\\108600", StringComparison.OrdinalIgnoreCase) ||
             line.Contains("workshop/content/108600", StringComparison.OrdinalIgnoreCase))
@@ -3098,6 +3106,7 @@ SandboxVars = {
         UpdateModEntryDiagnostics();
         RefreshModGrid();
         RefreshMapCandidates(preservePendingMaps);
+        RefreshModSandboxSchema(true);
         foreach (var obsolete in previousOrder.Where(obsoleteBuildVariantIds.Contains))
             Log($"已排除非目前 Build 42 變體 Mod ID：{obsolete}");
         return (resolvedModEntries, missing);
@@ -3507,8 +3516,8 @@ SandboxVars = {
                 entry.Status = "已從本機反查 Workshop ID；待儲存";
             else if (entry.HasOrderingCycle)
                 entry.Status = "偵測到循環依賴／排序規則；保留原相對順序";
-            else if (entry.RequiresDisabledLuaChecksum && LuaChecksumCheck.IsChecked != false)
-                entry.Status = LocalizationService.Translate("需要先關閉 Lua 校驗（DoLuaChecksum）");
+            else if (entry.MayNeedLegacyLuaChecksumWorkaround && LuaChecksumCheck.IsChecked != false)
+                entry.Status = LocalizationService.Translate("舊版伺服器可能需要調整 Lua 校驗；目前設定保持不變。");
             else if (missingOrderTargets.Count > 0)
                 entry.Status = "作者排序目標未安裝（非硬依賴）：" +
                     string.Join(", ", missingOrderTargets);
@@ -3962,16 +3971,10 @@ SandboxVars = {
                 MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
         }
-        if (LuaChecksumCheck.IsChecked != false && enabled.Any(entry => entry.RequiresDisabledLuaChecksum))
-        {
-            if (showErrorMessage) MessageBox.Show(
-                LocalizationService.Translate("Better Generator Info 需要關閉 Lua 校驗。請到「伺服器設定 → 進階設定 → 反作弊」取消勾選「啟用 Lua 校驗」，再儲存全部設定。若要維持校驗，請停用該模組。"),
-                LocalizationService.Translate("Lua 校驗衝突"), MessageBoxButton.OK, MessageBoxImage.Warning);
-            return false;
-        }
         var mods = string.Join(';', enabled.Select(entry => entry.ModId));
         ModsBox.Text = mods;
         settings.Mods = mods;
+        RefreshModSandboxSchema(true);
         RefreshMapCandidates(true);
         if (!ApplyMapSelections(false)) return false;
         ResolvedModsText.Text = $"待儲存：{enabled.Count} 個 Mod；Map={settings.MapFolders}";
@@ -4441,19 +4444,16 @@ SandboxVars = {
         var world = featuredSandboxRows.Where(IsFeaturedWorldRow).ToList();
         var player = featuredSandboxRows.Where(IsFeaturedPlayerRow).ToList();
         var zombie = featuredSandboxRows.Where(IsFeaturedZombieRow).ToList();
-        var mods = featuredSandboxRows.Where(IsModSandboxRow).ToList();
         WorldDetailsGrid.ItemsSource = world;
         PlayerDetailsGrid.ItemsSource = player;
         ZombieDetailsGrid.ItemsSource = zombie;
         AntiCheatDetailsGrid.ItemsSource = featuredIniRows;
-        ModSandboxDetailsGrid.ItemsSource = mods;
         LocalizationService.SetFormattedText(WorldDetailsSummaryText, "其他重點世界設定：{0} 項", world.Count);
         LocalizationService.SetFormattedText(PlayerDetailsSummaryText, "其他重點玩家設定：{0} 項", player.Count);
         LocalizationService.SetFormattedText(ZombieDetailsSummaryText, "其他重點殭屍設定：{0} 項", zombie.Count);
         LocalizationService.SetFormattedText(AntiCheatDetailsSummaryText, "Build 42 反作弊設定：{0} 項",
             featuredIniRows.Count);
-        LocalizationService.SetFormattedText(ModSandboxDetailsSummaryText, "模組／其他 Sandbox 區段：{0} 項",
-            mods.Count);
+        RefreshModSandboxSchema(false);
     }
 
     private void RefreshFeaturedRowLocalization()
@@ -4461,6 +4461,7 @@ SandboxVars = {
         if (featuredIniRows.Count == 0 && featuredSandboxRows.Count == 0) return;
         foreach (var row in featuredIniRows.Concat(featuredSandboxRows))
             ConfigSettingLocalization.Apply(row);
+        LocalizeModSandboxRows(featuredSandboxRows.Where(IsModSandboxRow));
         WorldDetailsGrid.Items.Refresh();
         PlayerDetailsGrid.Items.Refresh();
         ZombieDetailsGrid.Items.Refresh();
@@ -4530,6 +4531,12 @@ SandboxVars = {
             if (row.CurrentValue.Contains('\r') || row.CurrentValue.Contains('\n'))
             {
                 invalid.Add($"{row.Key}：不可包含換行");
+                continue;
+            }
+            if (row.DeclaredModOption is { } option)
+            {
+                if (!option.Accepts(row.CurrentValue))
+                    invalid.Add($"{row.Key}：{row.CurrentValue}（允許 {row.LocalizedAllowedRange}）");
                 continue;
             }
             if (row.MinimumValue.HasValue && row.MaximumValue.HasValue &&

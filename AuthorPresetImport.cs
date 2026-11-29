@@ -113,8 +113,9 @@ internal static class AuthorPresetImport
             foreach (var before in entry.LoadBefore)
                 if (positions.TryGetValue(before, out var beforePosition) && beforePosition < position)
                     warnings.Add($"{entry.ModId} → {before}");
-            if (luaChecksumEnabled && entry.RequiresDisabledLuaChecksum)
-                errors.Add($"{entry.ModId} → DoLuaChecksum=false");
+            if (luaChecksumEnabled && entry.MayNeedLegacyLuaChecksumWorkaround)
+                warnings.Add($"{entry.ModId}: " + LocalizationService.Translate(
+                    "舊版伺服器可能需要調整 Lua 校驗；目前設定保持不變。"));
             foreach (var alternative in entry.ExclusiveWith)
                 if (positions.TryGetValue(alternative, out var alternativePosition) && position < alternativePosition)
                     errors.Add($"{entry.ModId} ↔ {alternative}");

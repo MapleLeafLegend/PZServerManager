@@ -953,6 +953,7 @@ internal static partial class Program
                 VerifyWorkshopImportUiFlow();
                 VerifyLuaChecksumFlow();
                 VerifyAuthorPresetFlow();
+                VerifyModCompatibilityFlow();
             }
 
             window.Close();
@@ -973,7 +974,8 @@ internal static partial class Program
     {
         var preview = new WorkshopImportDialog(new List<WorkshopImportRow>
         {
-            new("80001", "Core", true), new("80002", "Extension", true), new("80003", "Unavailable", false)
+            new("80001", "Core", true), new("80002", "Extension", true), new("80003", "Unavailable", false),
+            new("80004", "Retry by selection", true, false)
         });
         var search = (TextBox)preview.FindName("SearchBox");
         var options = (ListBox)preview.FindName("ItemsList");
@@ -983,6 +985,8 @@ internal static partial class Program
         options.UnselectAll();
         search.Clear();
         Assert(preview.SelectedIds.SequenceEqual(new[] { "80001" }), "Filtered deselection did not persist.");
+        options.SelectedItems.Add(options.Items[3]);
+        Assert(preview.SelectedIds.Contains("80004"), "Retry-only item could not be selected manually.");
         preview.Close();
 
         var install = ((TextBox)Control("InstallPathBox")).Text;
@@ -1057,8 +1061,9 @@ internal static partial class Program
         var mods = (List<ModEntry>)Field("resolvedModEntries").GetValue(window)!;
         mods.Single(entry => entry.ModId == "BetterGeneratorInfo").Enabled = true;
         Checked("LuaChecksumCheck", true);
-        Assert(!(bool)Invoke("ApplyResolvedMods", false, false)!,
-            "Better Generator Info should still report a conflict while the checksum is on.");
+        Assert((bool)Invoke("ApplyResolvedMods", false, false)! &&
+            ((CheckBox)Control("LuaChecksumCheck")).IsChecked == true,
+            "A legacy warning must not block Better Generator Info or change Lua checksum.");
         Checked("LuaChecksumCheck", false);
         Assert((bool)Invoke("UiToSettings", false)!, "Disabling the checksum did not allow applying the mod.");
         Field("explicitConfigWriteAuthorized").SetValue(window, true);
@@ -1081,8 +1086,8 @@ internal static partial class Program
         finally { Field("explicitConfigWriteAuthorized").SetValue(window, false); }
         Assert(File.ReadAllText(iniPath).Contains("DoLuaChecksum=true") &&
             ((CheckBox)Control("LuaChecksumCheck")).IsChecked == true &&
-            !(bool)Invoke("ApplyResolvedMods", false, false)!,
-            "Saving the raw INI did not synchronize the checkbox and mod conflict.");
+            (bool)Invoke("ApplyResolvedMods", false, false)!,
+            "Saving the raw INI did not synchronize the checkbox or preserve mod compatibility.");
 
         raw.Text = raw.Text.Replace("DoLuaChecksum=true", "DoLuaChecksum=false", StringComparison.Ordinal);
         Field("explicitConfigWriteAuthorized").SetValue(window, true);
@@ -1206,10 +1211,19 @@ internal static partial class Program
                 "Available Workshop item was flagged.");
             Assert(health["200"].Availability == "作者標示停止維護" && health["200"].HasProblem,
                 "Discontinued title was not flagged.");
-            Assert(health["300"].Availability == "已下架／找不到",
-                "EResult 9 was not mapped to missing.");
+            Assert(health["300"].Availability == "Steam API 找不到；可用性未確認" && health["300"].HasProblem,
+                "EResult 9 should warn without concluding the item was removed.");
             Assert(health["400"].Availability == "私人／拒絕存取",
                 "EResult 15 was not mapped to access denied.");
+            var preview = (List<WorkshopImportRow>)typeof(MainWindow).GetMethod("BuildWorkshopPreview", Flags)!
+                .Invoke(null, [new[] { "100", "300", "400" }, new HashSet<string>(), health, new HashSet<string>()])!;
+            Assert(preview[0] is { CanSelect: true, IncludeInBulk: true } &&
+                preview[1] is { CanSelect: true, IncludeInBulk: false } && !preview[2].CanSelect,
+                "Unknown availability must be an explicit retry, and remote access denied stays blocked.");
+            preview = (List<WorkshopImportRow>)typeof(MainWindow).GetMethod("BuildWorkshopPreview", Flags)!
+                .Invoke(null, [new[] { "300" }, new HashSet<string>(), health, new HashSet<string> { "300" }])!;
+            Assert(preview[0] is { CanSelect: true, IncludeInBulk: true },
+                "The Steam API result must not block a locally available item.");
 
             var entries = new List<ModEntry>
             {

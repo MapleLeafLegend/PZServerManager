@@ -113,7 +113,14 @@ public partial class MainWindow
             token.ThrowIfCancellationRequested();
             if (identity != CurrentConfigIdentity())
                 throw new InvalidOperationException("伺服器設定檔已切換，請重新預覽。");
-            var preview = new WorkshopImportDialog(BuildWorkshopPreview(ids, existing, details)) { Owner = this };
+            var roots = GetWorkshopContentRoots().ToArray();
+            var local = await Task.Run(() => ids.Where(id =>
+                details.TryGetValue(id, out var detail) && detail.ResultCode is 9 or 15 &&
+                WorkshopImportService.HasDownloadedContent(roots, id, "mod.info")).ToHashSet(), token);
+            token.ThrowIfCancellationRequested();
+            if (identity != CurrentConfigIdentity())
+                throw new InvalidOperationException("伺服器設定檔已切換，請重新預覽。");
+            var preview = new WorkshopImportDialog(BuildWorkshopPreview(ids, existing, details, local)) { Owner = this };
             if (preview.ShowDialog() != true)
             {
                 SetWorkshopImportStatus("已關閉匯入預覽。");
@@ -137,19 +144,23 @@ public partial class MainWindow
     }
 
     private static List<WorkshopImportRow> BuildWorkshopPreview(IEnumerable<string> ids,
-        HashSet<string> existing, IReadOnlyDictionary<string, WorkshopHealthResult> details)
+        HashSet<string> existing, IReadOnlyDictionary<string, WorkshopHealthResult> details,
+        HashSet<string> local)
     {
         return ids.Select(id =>
         {
             details.TryGetValue(id, out var detail);
             var added = existing.Contains(id);
             var otherGame = detail is { ConsumerAppId: > 0 and not 108600 };
-            var unavailable = detail is { ResultCode: 9 or 15 };
+            var hasLocal = local.Contains(id);
+            var retry = detail is { ResultCode: 9 } && !hasLocal;
             var status = added ? "已在伺服器清單" : otherGame ? "非 Project Zomboid 模組" :
+                hasLocal ? "Steam 可用性未確認；可使用本機檔案驗證" :
+                retry ? "Steam 可用性未確認；可個別選取重試" :
                 detail?.Availability ?? "Steam 狀態未確認";
             var name = string.IsNullOrWhiteSpace(detail?.Title) ? id : detail.Title;
             return new WorkshopImportRow(id, $"{name}  ·  {LocalizationService.Translate(status)}",
-                !added && !otherGame && !unavailable);
+                !added && !otherGame && (detail is not { ResultCode: 15 } || hasLocal), !retry);
         }).ToList();
     }
 
@@ -188,7 +199,7 @@ public partial class MainWindow
             resolvedWorkshopIdentity = ManagedWorkshopItems();
         }
         var safe = enableSafeMods
-            ? WorkshopImportService.SelectSafeModIds(resolvedModEntries, added, LuaChecksumCheck.IsChecked != false)
+            ? WorkshopImportService.SelectSafeModIds(resolvedModEntries, added)
             : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in resolvedModEntries.Where(entry => entry.CanEnable && safe.Contains(entry.ModId)))
             entry.Enabled = true;

@@ -84,7 +84,7 @@ public static class WorkshopHealthService
         {
             1 when RetirementMarker.IsMatch(title) => "作者標示停止維護",
             1 => "可用",
-            9 => "已下架／找不到",
+            9 => "Steam API 找不到；可用性未確認",
             15 => "私人／拒絕存取",
             0 => "Steam 未回傳此項目",
             _ => $"Steam 回應代碼 {resultCode}"

@@ -29,4 +29,6 @@ public sealed class ConfigValueRow
     public bool CanReset { get; init; }
     public double? MinimumValue { get; init; }
     public double? MaximumValue { get; init; }
+    internal ModSandboxOption? DeclaredModOption { get; init; }
+    internal bool ExistsInSandbox { get; init; } = true;
 }

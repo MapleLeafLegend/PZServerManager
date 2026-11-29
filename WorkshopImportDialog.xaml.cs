@@ -4,7 +4,7 @@ using System.Windows.Data;
 
 namespace PZServerManager;
 
-public sealed record WorkshopImportRow(string Id, string Display, bool CanSelect);
+public sealed record WorkshopImportRow(string Id, string Display, bool CanSelect, bool IncludeInBulk = true);
 
 public partial class WorkshopImportDialog : Window
 {
@@ -30,7 +30,7 @@ public partial class WorkshopImportDialog : Window
 
     private void SelectAll()
     {
-        foreach (var row in ItemsList.Items.OfType<WorkshopImportRow>().Where(row => row.CanSelect))
+        foreach (var row in ItemsList.Items.OfType<WorkshopImportRow>().Where(row => row.CanSelect && row.IncludeInBulk))
             if (!ItemsList.SelectedItems.Contains(row)) ItemsList.SelectedItems.Add(row);
     }
     private void SelectAll_Click(object sender, RoutedEventArgs e) => SelectAll();
